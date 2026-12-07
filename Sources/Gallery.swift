@@ -1,0 +1,1324 @@
+import SwiftUI
+import Photos
+import PhotosUI
+import AVKit
+import UIKit
+import MapKit
+import CoreLocation
+
+// MARK: - Thumbnail
+
+struct ThumbnailView: View {
+    @EnvironmentObject var store: Store
+    let item: VaultItem
+    // fill untuk sel grid (di-crop persegi), fit untuk viewer.
+    var contentMode: ContentMode = .fill
+    @State private var image: UIImage?
+
+    init(item: VaultItem, contentMode: ContentMode = .fill) {
+        self.item = item
+        self.contentMode = contentMode
+        // Ambil dari cache memori sejak render pertama agar tidak berkedip.
+        _image = State(initialValue: ThumbnailImageCache.image(for: item.id))
+    }
+
+    var body: some View {
+        // GeometryReader mengunci gambar ke ukuran yang diberikan pemanggil,
+        // jadi ukuran intrinsik thumbnail tidak bisa menguasai layout grid.
+        GeometryReader { geo in
+            ZStack {
+                Color.secondary.opacity(0.15)
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                } else if item.kind == .file {
+                    Image(systemName: "doc.fill")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                } else if item.kind == .video {
+                    Image(systemName: "video.fill")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "photo")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
+        .clipped()
+        .task(id: "\(item.id.uuidString)-\(item.thumbnailName ?? "")-\(item.downloadedName ?? "")") {
+            await load()
+        }
+    }
+
+    // Pipeline thumbnail tidak berhenti di satu sumber yang gagal:
+    // file lokal, poster PHAsset, thumbnail Telegram, lalu generate dari
+    // file video/foto lokal. Hasil regenerasi disimpan dan indeks
+    // diperbarui, jadi item lama ter-backfill tanpa upload ulang.
+    private func load() async {
+        if image != nil { return }
+        if let cached = ThumbnailImageCache.image(for: item.id) {
+            image = cached
+            return
+        }
+        let live = store.item(id: item.id) ?? item
+
+        // 1. Thumbnail lokal yang benar-benar bisa dibaca. Nama yang
+        // menunjuk file hilang atau rusak diabaikan dan diregenerasi.
+        if let name = live.thumbnailName {
+            let url = LocalFiles.thumbsDir.appendingPathComponent(name)
+            if let loaded = UIImage(contentsOfFile: url.path) {
+                adopt(loaded, for: live, saveToDisk: false)
+                return
+            }
+        }
+        if Task.isCancelled { return }
+
+        // 2. Poster dari Photo Library. Callback nil tidak lagi menghentikan
+        // pipeline, lanjut ke sumber berikutnya.
+        if let localId = live.localIdentifier,
+           let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil).firstObject,
+           let poster = await Self.requestPoster(for: asset) {
+            adopt(poster, for: live, saveToDisk: true)
+            return
+        }
+        if Task.isCancelled { return }
+
+        // 3. Thumbnail dari Telegram (thumbnailFileId), seperti app asli.
+        if let thumbnailFileId = live.thumbnailFileId, let api = store.ownerAPI(forBotId: live.botId) {
+            let destination = LocalFiles.thumbsDir
+                .appendingPathComponent("\(live.id.uuidString).jpg")
+            do {
+                try await api.downloadFile(fileId: thumbnailFileId, to: destination)
+                if let loaded = UIImage(contentsOfFile: destination.path) {
+                    adopt(loaded, for: live, saveToDisk: false,
+                          savedName: destination.lastPathComponent)
+                    return
+                }
+                try? FileManager.default.removeItem(at: destination)
+            } catch {
+                // Lanjut ke generate lokal, ikon hanya bila semua gagal.
+            }
+        }
+        if Task.isCancelled { return }
+
+        // 4. Generate dari file lokal yang tersedia: hasil unduhan atau
+        // staging upload yang belum dibersihkan.
+        if live.kind == .video || live.kind == .photo,
+           let fileURL = store.downloadedURL(for: live) ?? live.stagedFileURL {
+            let generated: UIImage?
+            if live.kind == .video {
+                generated = await ThumbnailMaker.fromVideoFile(fileURL)
+            } else {
+                generated = ThumbnailMaker.fromImageFile(fileURL)
+            }
+            if let generated {
+                adopt(generated, for: live, saveToDisk: true)
+            }
+        }
+    }
+
+    private func adopt(_ loaded: UIImage, for live: VaultItem,
+                       saveToDisk: Bool, savedName: String? = nil) {
+        image = loaded
+        ThumbnailImageCache.store(loaded, for: live.id)
+        let name = savedName ?? (saveToDisk
+            ? ThumbnailMaker.save(loaded, for: live.id)
+            : live.thumbnailName)
+        if let name, name != live.thumbnailName,
+           var current = store.item(id: live.id) {
+            current.thumbnailName = name
+            store.update(current)
+        }
+    }
+
+    private static func requestPoster(for asset: PHAsset) async -> UIImage? {
+        await withCheckedContinuation { continuation in
+            let options = PHImageRequestOptions()
+            options.isNetworkAccessAllowed = true
+            // highQualityFormat memanggil callback sekali dengan hasil akhir,
+            // bukan versi degraded yang harus ditunggu lanjutannya.
+            options.deliveryMode = .highQualityFormat
+            options.resizeMode = .fast
+            var resumed = false
+            PHImageManager.default().requestImage(
+                for: asset,
+                targetSize: CGSize(width: 400, height: 400),
+                contentMode: .aspectFill,
+                options: options
+            ) { result, info in
+                let degraded = (info?[PHImageResultIsDegradedKey] as? NSNumber)?.boolValue ?? false
+                if degraded { return }
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(returning: result)
+            }
+        }
+    }
+}
+
+// MARK: - Gallery
+
+private struct DayGroup: Identifiable {
+    let id: String
+    let title: String
+    let items: [VaultItem]
+}
+
+private struct MonthGroup: Identifiable {
+    let id: String
+    let title: String
+    let days: [DayGroup]
+}
+
+private enum GalleryFilter: String, CaseIterable {
+    case all = "Semua"
+    case photo = "Foto"
+    case video = "Video"
+}
+
+struct GalleryView: View {
+    @EnvironmentObject var store: Store
+    @State private var searchText = ""
+    @State private var filter: GalleryFilter = .all
+    @State private var selectedId: UUID?
+
+    private var galleryItems: [VaultItem] {
+        store.items.filter { $0.isGalleryOrigin }
+    }
+
+    private var filtered: [VaultItem] {
+        galleryItems
+            .filter { item in
+                switch filter {
+                case .all: return true
+                case .photo: return item.kind == .photo
+                case .video: return item.kind == .video
+                }
+            }
+                        .filter { item in
+                guard !searchText.isEmpty else { return true }
+                let haystacks = [item.fileName,
+                                 item.metadata?.deviceName ?? "",
+                                 item.metadata?.placeName ?? "",
+                                 item.metadata?.formatName ?? "",
+                                 item.category]
+                return haystacks.contains { $0.localizedCaseInsensitiveContains(searchText) }
+            }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    private var monthGroups: [MonthGroup] {
+        let calendar = Calendar.current
+        let monthFormatter = DateFormatter()
+        monthFormatter.locale = Locale(identifier: "id_ID")
+        monthFormatter.dateFormat = "MMMM yyyy"
+        let dayFormatter = DateFormatter()
+        dayFormatter.locale = Locale(identifier: "id_ID")
+        dayFormatter.dateFormat = "EEEE, d MMMM yyyy"
+
+        var months: [String: [String: [VaultItem]]] = [:]
+        var monthDates: [String: Date] = [:]
+        var dayDates: [String: Date] = [:]
+        for item in filtered {
+            let monthKey = calendar.dateComponents([.year, .month], from: item.createdAt)
+            let monthId = "\(monthKey.year ?? 0)-\(monthKey.month ?? 0)"
+            let day = calendar.startOfDay(for: item.createdAt)
+            let dayId = "\(day.timeIntervalSince1970)"
+            months[monthId, default: [:]][dayId, default: []].append(item)
+            monthDates[monthId] = item.createdAt
+            dayDates[dayId] = day
+        }
+        return months.keys
+            .sorted { (monthDates[$0] ?? .distantPast) > (monthDates[$1] ?? .distantPast) }
+            .map { monthId in
+                let days = (months[monthId] ?? [:]).keys
+                    .sorted { (dayDates[$0] ?? .distantPast) > (dayDates[$1] ?? .distantPast) }
+                    .map { dayId -> DayGroup in
+                        let day = dayDates[dayId] ?? Date()
+                        let title: String
+                        if calendar.isDateInToday(day) {
+                            title = "Hari ini"
+                        } else if calendar.isDateInYesterday(day) {
+                            title = "Kemarin"
+                        } else {
+                            title = dayFormatter.string(from: day)
+                        }
+                        return DayGroup(id: dayId, title: title,
+                                        items: months[monthId]?[dayId] ?? [])
+                    }
+                return MonthGroup(id: monthId,
+                                  title: monthFormatter.string(from: monthDates[monthId] ?? Date()),
+                                  days: days)
+            }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if store.hasActiveTransfers {
+                    UploadStatusCard(compact: true)
+                        .padding(.horizontal)
+                        .padding(.top, 8)
+                }
+                Picker("Filter", selection: $filter) {
+                    ForEach(GalleryFilter.allCases, id: \.self) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+
+                if filtered.isEmpty {
+                    emptyState
+                } else {
+                    grid
+                }
+            }
+            .navigationTitle("Galeri")
+            .searchable(text: $searchText, prompt: "Cari nama file, perangkat, atau tempat")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Kolom lebih sedikit (lebih besar)") {
+                            store.setGridColumns(store.gridColumns - 1)
+                        }
+                        Button("Kolom lebih banyak (lebih rapat)") {
+                            store.setGridColumns(store.gridColumns + 1)
+                        }
+                    } label: {
+                        Image(systemName: "square.grid.3x3")
+                    }
+                    .accessibilityLabel("Atur jumlah kolom")
+                }
+            }
+            .fullScreenCover(isPresented: Binding(
+                get: { selectedId != nil },
+                set: { if !$0 { selectedId = nil } }
+            )) {
+                if let selectedId {
+                    ViewerView(items: filtered, initialId: selectedId) {
+                        self.selectedId = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Spacer()
+            Image(systemName: "photo.on.rectangle.angled")
+                .font(.system(size: 52))
+                .foregroundStyle(.secondary)
+            Text(galleryItems.isEmpty ? "Belum ada cadangan" : "Tidak ada hasil")
+                .font(.headline)
+            Text(galleryItems.isEmpty
+                 ? "Aktifkan upload otomatis atau upload manual dari tab Transfer. Foto dan video yang terbackup akan tampil di sini, dikelompokkan per tanggal."
+                 : "Coba kata kunci atau filter lain.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var grid: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                ForEach(monthGroups) { month in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(month.title)
+                            .font(.title3.weight(.bold))
+                            .padding(.horizontal)
+                        ForEach(month.days) { day in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(day.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal)
+                                LazyVGrid(
+                                    columns: Array(repeating: GridItem(.flexible(), spacing: 2),
+                                                   count: store.gridColumns),
+                                    spacing: 2
+                                ) {
+                                    ForEach(day.items) { item in
+                                        cell(item)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Text("Gallery hanya menampilkan item yang diupload dari app ini di perangkat ini. Bot API tidak bisa membaca riwayat channel, jadi file yang dikirim manual ke channel tidak muncul di sini.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding()
+            }
+            .padding(.vertical, 8)
+        }
+        .gesture(
+            MagnificationGesture()
+                .onEnded { value in
+                    if value > 1.25 {
+                        store.setGridColumns(store.gridColumns - 1)
+                    } else if value < 0.8 {
+                        store.setGridColumns(store.gridColumns + 1)
+                    }
+                }
+        )
+    }
+
+    private func cell(_ item: VaultItem) -> some View {
+        Button {
+            selectedId = item.id
+        } label: {
+            // Sel persegi persis selebar kolom, full-bleed ala Apple Photos.
+            // Color.clear menentukan ukuran, thumbnail dan badge hanya overlay.
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay {
+                    ThumbnailView(item: item)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    if item.isLivePhoto {
+                        Text("LIVE")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.55), in: Capsule())
+                            .padding(5)
+                            .accessibilityLabel("Live Photo")
+                    } else if item.kind == .video {
+                        HStack(spacing: 4) {
+                            Image(systemName: "play.fill")
+                            if let duration = item.duration ?? item.metadata?.durationSeconds {
+                                Text(formatDuration(duration))
+                            }
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.55), in: Capsule())
+                        .padding(5)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    statusIcon(item.status)
+                        .padding(5)
+                }
+                .overlay(alignment: .topLeading) {
+                    if let transfer = activeTransfer(for: item) {
+                        HStack(spacing: 3) {
+                            Image(systemName: transfer.phase.systemImage)
+                            Text(transfer.phase == .downloadingFromICloud
+                                 ? "iCloud \(transfer.percentText)"
+                                 : transfer.percentText)
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(
+                            transfer.phase == .downloadingFromICloud
+                                ? Color.cyan.opacity(0.85)
+                                : Color.black.opacity(0.55),
+                            in: Capsule())
+                        .padding(5)
+                        .accessibilityLabel(
+                            "\(transfer.phase.label) \(transfer.percentText)")
+                    }
+                }
+                .clipped()
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(item.fileName), \(item.kind.label), \(item.status.label)")
+    }
+    private func activeTransfer(for item: VaultItem) -> TransferState? {
+        if let upload = store.transferState(for: item, direction: .upload),
+           upload.phase.isActive {
+            return upload
+        }
+        if let download = store.transferState(for: item, direction: .download),
+           download.phase.isActive {
+            return download
+        }
+        return nil
+    }
+
+    @ViewBuilder
+    private func statusIcon(_ status: ItemStatus) -> some View {
+        switch status {
+        case .done:
+            // Sudah terbackup tampil bersih, tanpa centang hijau.
+            EmptyView()
+        case .waiting, .uploading:
+            Image(systemName: "clock.fill")
+                .foregroundStyle(.white, .orange)
+                .font(.caption)
+        case .failed:
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(.white, .red)
+                .font(.caption)
+        case .skipped:
+            Image(systemName: "nosign")
+                .foregroundStyle(.white, .orange)
+                .font(.caption)
+        case .paused:
+            Image(systemName: "pause.circle.fill")
+                .foregroundStyle(.white, .yellow)
+                .font(.caption)
+        case .cancelled:
+            Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.white, .gray)
+                .font(.caption)
+        }
+    }
+}
+
+// MARK: - Viewer
+
+struct ViewerView: View {
+    let items: [VaultItem]
+    let onClose: () -> Void
+    @State private var currentId: UUID
+
+    init(items: [VaultItem], initialId: UUID, onClose: @escaping () -> Void) {
+        self.items = items
+        self.onClose = onClose
+        _currentId = State(initialValue: initialId)
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.ignoresSafeArea()
+            TabView(selection: $currentId) {
+                ForEach(items) { item in
+                    ViewerPage(item: item, onDeleted: onClose)
+                        .tag(item.id)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            Button {
+                onClose()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title)
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+            .padding()
+            .accessibilityLabel("Tutup")
+        }
+    }
+}
+
+struct ViewerPage: View {
+    @EnvironmentObject var store: Store
+    let item: VaultItem
+    let onDeleted: () -> Void
+
+    @State private var image: UIImage?
+    @State private var player: AVPlayer?
+    @State private var scale: CGFloat = 1
+    @State private var isBusy = false
+    // Kemajuan unduhan iCloud saat memuat aset lokal, nil bila tidak
+    // ada unduhan iCloud yang dilaporkan sistem.
+    @State private var iCloudProgress: Double?
+    @State private var message: String?
+    @State private var showDeleteConfirm = false
+    @State private var showInfo = false
+    @State private var shareURLs: [URL] = []
+    @State private var livePhoto: PHLivePhoto?
+    @State private var livePlayTrigger = 0
+
+    private var liveItem: VaultItem {
+        store.item(id: item.id) ?? item
+    }
+
+    private var downloadState: TransferState? {
+        store.transferState(for: liveItem, direction: .download)
+    }
+
+    private var isDownloading: Bool {
+        downloadState?.phase.isActive == true
+            || downloadState?.phase == .waiting
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            mediaArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            bottomBar
+        }
+        .task(id: item.id) { await loadInitial() }
+        .onDisappear { player?.pause() }
+        .alert("Info", isPresented: Binding(
+            get: { message != nil },
+            set: { if !$0 { message = nil } }
+        )) {
+            Button("OK", role: .cancel) { message = nil }
+        } message: {
+            Text(message ?? "")
+        }
+        .confirmationDialog("Hapus item ini?",
+                            isPresented: $showDeleteConfirm,
+                            titleVisibility: .visible) {
+            Button("Hapus dari Telegram dan gallery", role: .destructive) {
+                Task { await deleteItem() }
+            }
+            Button("Batal", role: .cancel) {}
+        } message: {
+            Text("Pesan file ini di channel Telegram dan indeks lokalnya dihapus. Foto asli di galeri perangkat tidak ikut terhapus.")
+        }
+        .sheet(isPresented: $showInfo) { infoSheet }
+        .sheet(isPresented: Binding(
+            get: { !shareURLs.isEmpty },
+            set: { if !$0 { shareURLs = [] } }
+        )) {
+            if !shareURLs.isEmpty {
+                ActivityView(items: shareURLs)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var mediaArea: some View {
+        if liveItem.kind == .video {
+            if let player {
+                VideoPlayer(player: player)
+            } else {
+                VStack(spacing: 16) {
+                    ThumbnailView(item: liveItem, contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: 420)
+                    if liveItem.isLegacyOversize {
+                        Label("Video lama ini \(formatBytes(liveItem.fileSize)) tersimpan sebagai satu dokumen dan melebihi batas unduh Bot API 20 MB. Buka channel Telegram untuk memutarnya.",
+                              systemImage: "exclamationmark.triangle")
+                            .font(.subheadline)
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+                    } else {
+                        Button {
+                            Task { await playVideo() }
+                        } label: {
+                            Label(isDownloading ? "Mengunduh video" : "Unduh dan putar",
+                                  systemImage: "play.circle.fill")
+                                .font(.headline)
+                        }
+                        .disabled(isBusy || isDownloading || liveItem.status != .done)
+                        if liveItem.status != .done {
+                            Text("Video belum selesai terupload.")
+                                .font(.footnote)
+                                .foregroundStyle(.white.opacity(0.7))
+                        }
+                    }
+                    transferProgressView
+                    iCloudProgressView
+                }
+                .padding()
+            }
+        } else if liveItem.kind == .photo {
+            if liveItem.isLivePhoto, let player {
+                VideoPlayer(player: player)
+            } else if liveItem.isLivePhoto, let livePhoto {
+                ZStack(alignment: .bottom) {
+                    LivePhotoPlayerView(livePhoto: livePhoto,
+                                        playTrigger: livePlayTrigger)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Button {
+                        livePlayTrigger += 1
+                    } label: {
+                        Label("Putar Live Photo", systemImage: "livephoto.play")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.black.opacity(0.55), in: Capsule())
+                    }
+                    .padding(.bottom, 12)
+                }
+            } else if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .scaleEffect(scale)
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { value in scale = min(4, max(1, value)) }
+                            .onEnded { _ in if scale < 1.05 { scale = 1 } }
+                    )
+                    .onTapGesture(count: 2) {
+                        withAnimation { scale = scale > 1 ? 1 : 2.5 }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if liveItem.isLivePhoto {
+                            Button {
+                                Task { await playLivePhoto() }
+                            } label: {
+                                Label(isDownloading ? "Mengunduh Live Photo"
+                                      : "Putar Live Photo",
+                                      systemImage: "livephoto.play")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(Color.black.opacity(0.55),
+                                                in: Capsule())
+                            }
+                            .disabled(isBusy || isDownloading)
+                            .padding(.bottom, 12)
+                        }
+                    }
+            } else {
+                VStack(spacing: 12) {
+                    ThumbnailView(item: liveItem, contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: 420)
+                    iCloudProgressView
+                    transferProgressView
+                    if isBusy && iCloudProgress == nil && !isDownloading {
+                        ProgressView().tint(.white)
+                    }
+                }
+                .padding()
+            }
+        } else {
+            VStack(spacing: 12) {
+                Image(systemName: "doc.fill")
+                    .font(.system(size: 64))
+                    .foregroundStyle(.white.opacity(0.85))
+                Text(liveItem.fileName)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                if liveItem.isLegacyOversize {
+                    Text("File lama ini \(formatBytes(liveItem.fileSize)) tersimpan sebagai satu dokumen dan melebihi batas unduh Bot API 20 MB. Buka channel Telegram untuk mengambilnya.")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.8))
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .padding()
+        }
+    }
+
+    @ViewBuilder
+    private var iCloudProgressView: some View {
+        if let iCloudProgress {
+            VStack(spacing: 6) {
+                Label("Mengunduh dari iCloud, \(Int(iCloudProgress * 100))%",
+                      systemImage: "icloud.and.arrow.down.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.cyan)
+                ProgressView(value: min(max(iCloudProgress, 0), 1))
+                    .tint(.cyan)
+                    .frame(maxWidth: 280)
+            }
+            .accessibilityLabel(
+                "Mengunduh dari iCloud, \(Int(iCloudProgress * 100)) persen")
+        }
+    }
+
+    @ViewBuilder
+    private var transferProgressView: some View {
+        if let state = downloadState, state.phase.isActive || state.phase == .waiting {
+            VStack(spacing: 6) {
+                Label("\(state.phase.label), \(state.percentText)",
+                      systemImage: state.phase.systemImage)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                ProgressView(value: min(max(state.fraction, 0), 1))
+                    .tint(.blue)
+                    .frame(maxWidth: 280)
+                if let metrics = state.metricsLine {
+                    Text(metrics)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .monospacedDigit()
+                }
+                Button {
+                    store.cancelDownload(liveItem)
+                } label: {
+                    Label("Batal unduh", systemImage: "xmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.red)
+                }
+            }
+        } else if let state = downloadState, state.phase == .failed {
+            VStack(spacing: 6) {
+                Label(state.errorMessage ?? "Unduhan gagal.",
+                      systemImage: "exclamationmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                Button {
+                    store.retryDownload(liveItem)
+                } label: {
+                    Label("Coba unduh lagi", systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                }
+            }
+        }
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(liveItem.fileName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text("\(liveItem.createdAt.formatted(date: .abbreviated, time: .shortened)) · \(formatBytes(liveItem.fileSize)) · \(liveItem.status.label)")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                Spacer()
+            }
+            HStack(spacing: 28) {
+                actionButton("Info", icon: "info.circle") { showInfo = true }
+                if liveItem.kind == .photo && liveItem.status == .done && !store.isFullyDownloaded(liveItem) {
+                    actionButton("Unduh asli", icon: "arrow.down.circle") {
+                        Task { await downloadOriginal() }
+                    }
+                }
+                actionButton("Simpan", icon: "square.and.arrow.down") {
+                    Task { await saveToGallery() }
+                }
+                actionButton("Bagikan", icon: "square.and.arrow.up") {
+                    Task { await share() }
+                }
+                actionButton("Hapus", icon: "trash", destructive: true) {
+                    showDeleteConfirm = true
+                }
+            }
+            .disabled(isBusy)
+        }
+        .padding()
+        .background(Color.black.opacity(0.85))
+    }
+
+    private func actionButton(_ title: String, icon: String, destructive: Bool = false,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                Text(title).font(.caption2)
+            }
+            .foregroundStyle(destructive ? .red : .white)
+        }
+    }
+
+    private var infoSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    dateCard
+                    deviceCard
+                    if let meta = liveItem.metadata,
+                       let lat = meta.latitude, let lon = meta.longitude {
+                        mapCard(latitude: lat, longitude: lon, placeName: meta.placeName)
+                    }
+                    backupCard
+                }
+                .padding()
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Info")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Selesai") { showInfo = false }
+                }
+            }
+            .task { await store.ensureMetadata(for: liveItem) }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var idLocale: Locale { Locale(identifier: "id_ID") }
+
+    private var dateCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(liveItem.createdAt.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(idLocale)))
+                .font(.headline)
+            Text("pukul \(liveItem.createdAt.formatted(.dateTime.hour().minute().locale(idLocale)))")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            if abs(liveItem.addedAt.timeIntervalSince(liveItem.createdAt)) > 60 {
+                Text("Diunggah \(liveItem.addedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 6) {
+                Image(systemName: liveItem.status == .done ? "checkmark.icloud" : "icloud")
+                Text((liveItem.fileName as NSString).deletingPathExtension)
+                if let traits = liveItem.metadata?.assetTraits, !traits.isEmpty {
+                    Text("· \(traits.joined(separator: ", "))")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    @ViewBuilder
+    private var deviceCard: some View {
+        let meta = liveItem.metadata
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(meta?.deviceName ?? liveItem.kind.label)
+                    .font(.headline)
+                Spacer()
+                if let format = meta?.formatName {
+                    Text(format)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.secondary.opacity(0.18), in: Capsule())
+                }
+                if meta?.flashFired == true {
+                    Image(systemName: "bolt.fill")
+                        .font(.caption)
+                        .padding(6)
+                        .background(Color.secondary.opacity(0.18), in: Circle())
+                        .accessibilityLabel("Flash menyala")
+                }
+            }
+            .padding(.bottom, 10)
+            if let lens = lensLine(meta) {
+                Divider()
+                Text(lens)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 10)
+            }
+            if let sizeLine = sizeLine(meta) {
+                Divider()
+                Text(sizeLine)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 10)
+            }
+            if let meta, hasExposure(meta) {
+                Divider()
+                HStack {
+                    exposureCell(meta.iso.map { "ISO \($0)" })
+                    exposureCell(focalText(meta))
+                    exposureCell(meta.exposureBiasEV.map { "\(trimNumber($0)) ev" })
+                    exposureCell(meta.aperture.map { "ƒ\(trimNumber($0))" })
+                    exposureCell(shutterText(meta))
+                }
+                .padding(.top, 10)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func exposureCell(_ text: String?) -> some View {
+        Text(text ?? "·")
+            .font(.subheadline)
+            .foregroundStyle(text == nil ? .tertiary : .secondary)
+            .frame(maxWidth: .infinity)
+    }
+
+    private func hasExposure(_ meta: MediaMetadata) -> Bool {
+        meta.iso != nil || meta.focalLengthMM != nil || meta.focalLength35MM != nil
+            || meta.exposureBiasEV != nil || meta.aperture != nil || meta.shutterSeconds != nil
+    }
+
+    private func lensLine(_ meta: MediaMetadata?) -> String? {
+        guard let meta else { return nil }
+        var parts: [String] = []
+        if let lens = meta.lensModel, !lens.isEmpty {
+            parts.append(lens)
+        }
+        let focal = meta.focalLength35MM ?? meta.focalLengthMM
+        if let focal, meta.lensModel == nil {
+            var text = "\(trimNumber(focal)) mm"
+            if let aperture = meta.aperture {
+                text += " ƒ\(trimNumber(aperture))"
+            }
+            parts.append(text)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func sizeLine(_ meta: MediaMetadata?) -> String? {
+        var parts: [String] = []
+        if let meta, let mp = meta.megapixels {
+            parts.append("\(trimNumber((mp * 10).rounded() / 10)) MP")
+        }
+        if let meta, let w = meta.pixelWidth, let h = meta.pixelHeight {
+            parts.append("\(w) × \(h)")
+        }
+        if let meta, let fps = meta.frameRate {
+            parts.append("\(trimNumber(fps.rounded())) fps")
+        }
+        if let duration = liveItem.duration ?? meta?.durationSeconds, liveItem.kind == .video {
+            parts.append(formatDuration(duration))
+        }
+        parts.append(formatBytes(liveItem.fileSize))
+        return parts.joined(separator: " · ")
+    }
+
+    private func focalText(_ meta: MediaMetadata) -> String? {
+        guard let focal = meta.focalLength35MM ?? meta.focalLengthMM else { return nil }
+        return "\(trimNumber(focal.rounded())) mm"
+    }
+
+    private func shutterText(_ meta: MediaMetadata) -> String? {
+        guard let seconds = meta.shutterSeconds, seconds > 0 else { return nil }
+        if seconds >= 1 {
+            return "\(trimNumber(seconds)) dtk"
+        }
+        return "1/\(Int((1 / seconds).rounded())) dtk"
+    }
+
+    private func trimNumber(_ value: Double) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = idLocale
+        formatter.minimumFractionDigits = 0
+        formatter.maximumFractionDigits = 1
+        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+
+    private func mapCard(latitude: Double, longitude: Double, placeName: String?) -> some View {
+        let coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+        return VStack(alignment: .leading, spacing: 0) {
+            Map(initialPosition: .region(MKCoordinateRegion(
+                center: coordinate,
+                span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
+            ))) {
+                Marker(placeName ?? "Lokasi", coordinate: coordinate)
+            }
+            .frame(height: 180)
+            .allowsHitTesting(false)
+            if let placeName {
+                Text(placeName)
+                    .font(.subheadline.weight(.medium))
+                    .padding()
+            }
+        }
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var backupCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LabeledContent("Status cadangan", value: liveItem.status.label)
+            if liveItem.isLivePhoto {
+                LabeledContent("Jenis", value: "Live Photo")
+            }
+            LabeledContent("Sumber", value: liveItem.source == "auto" ? "Upload otomatis" : "Upload manual")
+            LabeledContent("Kategori", value: liveItem.category)
+            if liveItem.partCount > 1 {
+                LabeledContent("Potongan di Telegram", value: "\(liveItem.partCount) bagian per 19 MB")
+            }
+            if let error = liveItem.errorMessage {
+                LabeledContent("Catatan", value: error)
+            }
+        }
+        .font(.subheadline)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+    private func loadInitial() async {
+        if liveItem.kind == .video {
+            if let url = store.downloadedURL(for: liveItem) {
+                player = AVPlayer(url: url)
+            }
+            return
+        }
+        guard liveItem.kind == .photo else { return }
+        if liveItem.isLivePhoto, store.isFullyDownloaded(liveItem),
+           let still = store.downloadedURL(for: liveItem),
+           let paired = store.pairedDownloadedURL(for: liveItem) {
+            image = UIImage(contentsOfFile: still.path)
+            livePhoto = await Self.makeLivePhoto(still: still, paired: paired,
+                                                 placeholder: image)
+            if livePhoto != nil { return }
+        }
+        if let url = store.downloadedURL(for: liveItem),
+           let loaded = UIImage(contentsOfFile: url.path) {
+            image = loaded
+            if !liveItem.isLivePhoto { return }
+        }
+        if let localId = liveItem.localIdentifier,
+           let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil).firstObject {
+            if liveItem.isLivePhoto {
+                let liveOptions = PHLivePhotoRequestOptions()
+                liveOptions.isNetworkAccessAllowed = true
+                liveOptions.deliveryMode = .highQualityFormat
+                liveOptions.progressHandler = { fraction, _, _, _ in
+                    Task { @MainActor in
+                        if fraction > 0, fraction < 1 {
+                            iCloudProgress = fraction
+                        }
+                    }
+                }
+                PHImageManager.default().requestLivePhoto(
+                    for: asset,
+                    targetSize: CGSize(width: 1800, height: 1800),
+                    contentMode: .aspectFit,
+                    options: liveOptions
+                ) { result, _ in
+                    Task { @MainActor in
+                        iCloudProgress = nil
+                        if let result { livePhoto = result }
+                    }
+                }
+                if image != nil { return }
+            }
+            let options = PHImageRequestOptions()
+            options.isNetworkAccessAllowed = true
+            options.deliveryMode = .highQualityFormat
+            // Kemajuan unduhan iCloud ditampilkan eksplisit, bukan
+            // spinner kosong. Aset lokal tidak memicu handler ini.
+            options.progressHandler = { fraction, _, _, _ in
+                Task { @MainActor in
+                    if fraction > 0, fraction < 1 {
+                        iCloudProgress = fraction
+                    }
+                }
+            }
+            PHImageManager.default().requestImage(
+                for: asset,
+                targetSize: CGSize(width: 1800, height: 1800),
+                contentMode: .aspectFit,
+                options: options
+            ) { result, _ in
+                Task { @MainActor in
+                    iCloudProgress = nil
+                    if let result {
+                        image = result
+                    }
+                }
+            }
+        } else if let name = liveItem.thumbnailName {
+            image = UIImage(contentsOfFile: LocalFiles.thumbsDir.appendingPathComponent(name).path)
+        }
+    }
+
+    private func downloadOriginal() async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let url = try await store.download(liveItem)
+            if liveItem.kind == .photo {
+                image = UIImage(contentsOfFile: url.path)
+                if liveItem.isLivePhoto,
+                   let paired = store.pairedDownloadedURL(for: liveItem) {
+                    livePhoto = await Self.makeLivePhoto(
+                        still: url, paired: paired, placeholder: image)
+                }
+                message = liveItem.isLivePhoto
+                    ? "Live Photo selesai diunduh."
+                    : "Foto asli selesai diunduh."
+            }
+        } catch {
+            if !(error is CancellationError) {
+                message = safeErrorText(error)
+            }
+        }
+    }
+
+    private static func makeLivePhoto(still: URL, paired: URL,
+                                      placeholder: UIImage?) async -> PHLivePhoto? {
+        await withCheckedContinuation { continuation in
+            var resumed = false
+            PHLivePhoto.request(
+                withResourceFileURLs: [still, paired],
+                placeholderImage: placeholder,
+                targetSize: CGSize(width: 1800, height: 1800),
+                contentMode: .aspectFit
+            ) { result, _ in
+                if !resumed {
+                    resumed = true
+                    continuation.resume(returning: result)
+                }
+            }
+        }
+    }
+
+    private func playLivePhoto() async {
+        if livePhoto != nil {
+            livePlayTrigger += 1
+            return
+        }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let still = try await store.download(liveItem)
+            image = UIImage(contentsOfFile: still.path)
+            guard let paired = store.pairedDownloadedURL(for: liveItem) else {
+                message = "Video pasangan Live Photo belum terunduh."
+                return
+            }
+            livePhoto = await Self.makeLivePhoto(
+                still: still, paired: paired, placeholder: image)
+            if livePhoto != nil {
+                livePlayTrigger += 1
+            } else {
+                // Cadangan: putar video pasangannya langsung.
+                let newPlayer = AVPlayer(url: paired)
+                player = newPlayer
+                newPlayer.play()
+            }
+        } catch {
+            if !(error is CancellationError) {
+                message = safeErrorText(error)
+            }
+        }
+    }
+
+    private func playVideo() async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let url = try await store.download(liveItem)
+            let newPlayer = AVPlayer(url: url)
+            player = newPlayer
+            newPlayer.play()
+        } catch {
+            if !(error is CancellationError) {
+                message = safeErrorText(error)
+            }
+        }
+    }
+
+    private func saveToGallery() async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let url = try await store.download(liveItem)
+            if liveItem.isLivePhoto,
+               let paired = store.pairedDownloadedURL(for: liveItem) {
+                do {
+                    // Simpan utuh: kedua resource dalam satu aset.
+                    try await PHPhotoLibrary.shared().performChanges {
+                        let request = PHAssetCreationRequest.forAsset()
+                        request.addResource(with: .photo, fileURL: url,
+                                            options: nil)
+                        request.addResource(with: .pairedVideo,
+                                            fileURL: paired, options: nil)
+                    }
+                    message = "Live Photo tersimpan ke galeri perangkat."
+                    return
+                } catch {
+                    // Jatuh ke simpan foto still di bawah, dengan pesan jujur.
+                }
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)
+                }
+                message = "Live Photo utuh gagal disimpan, foto stillnya tersimpan ke galeri perangkat."
+                return
+            }
+            try await PHPhotoLibrary.shared().performChanges {
+                if liveItem.kind == .video {
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+                } else {
+                    PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)
+                }
+            }
+            message = "Tersimpan ke galeri perangkat."
+        } catch {
+            if !(error is CancellationError) {
+                message = safeErrorText(error)
+            }
+        }
+    }
+
+    private func share() async {
+        isBusy = true
+        defer { isBusy = false }
+        if store.isFullyDownloaded(liveItem),
+           let url = store.downloadedURL(for: liveItem) {
+            shareURLs = [url]
+            if let paired = store.pairedDownloadedURL(for: liveItem) {
+                shareURLs.append(paired)
+            }
+            return
+        }
+        do {
+            let url = try await store.download(liveItem)
+            shareURLs = [url]
+            if let paired = store.pairedDownloadedURL(for: liveItem) {
+                shareURLs.append(paired)
+            }
+        } catch {
+            if let name = liveItem.thumbnailName {
+                shareURLs = [LocalFiles.thumbsDir.appendingPathComponent(name)]
+                message = "File asli tidak bisa diunduh, yang dibagikan adalah thumbnail."
+            } else {
+                message = safeErrorText(error)
+            }
+        }
+    }
+
+    private func deleteItem() async {
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            try await store.delete(liveItem)
+            onDeleted()
+        } catch {
+            message = "Gagal menghapus: \(safeErrorText(error))"
+        }
+    }
+}
+
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+// PHLivePhotoView dengan pemicu putar eksplisit. Tahan pada tampilan
+// juga memutar lewat gesture bawaan PHLivePhotoView.
+struct LivePhotoPlayerView: UIViewRepresentable {
+    let livePhoto: PHLivePhoto
+    let playTrigger: Int
+
+    final class Coordinator {
+        var lastTrigger = 0
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> PHLivePhotoView {
+        let view = PHLivePhotoView()
+        view.contentMode = .scaleAspectFit
+        view.livePhoto = livePhoto
+        return view
+    }
+
+    func updateUIView(_ view: PHLivePhotoView, context: Context) {
+        if view.livePhoto !== livePhoto {
+            view.livePhoto = livePhoto
+        }
+        if playTrigger != context.coordinator.lastTrigger {
+            context.coordinator.lastTrigger = playTrigger
+            view.startPlayback(with: .full)
+        }
+    }
+}
