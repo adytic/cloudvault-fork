@@ -1,0 +1,13 @@
+#!/bin/sh
+# Gradle wrapper launcher. Needs gradle-wrapper.jar next to this script
+# (downloaded automatically by `gradle wrapper` on a machine with Gradle),
+# or run the cached distribution's gradle binary directly.
+set -e
+APP_HOME=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+WRAPPER_JAR="$APP_HOME/gradle/wrapper/gradle-wrapper.jar"
+if [ -f "$WRAPPER_JAR" ]; then
+  exec java -jar "$WRAPPER_JAR" "$@"
+fi
+echo "gradle-wrapper.jar tidak ditemukan. Jalankan: gradle wrapper" >&2
+echo "atau pakai distribusi Gradle yang sudah terpasang." >&2
+exit 1
