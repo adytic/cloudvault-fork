@@ -252,7 +252,11 @@ struct FolderContentView: View {
             Button("Hapus dari Telegram dan daftar", role: .destructive) {
                 if let deleteItem {
                     Task {
-                        do { try await store.delete(deleteItem) }
+                        do {
+                            if try await store.delete(deleteItem) {
+                                store.statusMessage = "Dihapus dari app. Beberapa pesan di channel tidak bisa dihapus bot karena sudah lebih dari 48 jam."
+                            }
+                        }
                         catch { store.statusMessage = "Gagal menghapus: \(safeErrorText(error))" }
                     }
                 }
@@ -260,7 +264,11 @@ struct FolderContentView: View {
             }
             Button("Batal", role: .cancel) { deleteItem = nil }
         } message: {
-            Text("Semua pesan file ini di channel Telegram, termasuk potongan chunk-nya, dan indeks lokalnya dihapus.")
+            if let deleteItem, deleteItem.likelyTooOldToDelete {
+                Text("File ini diunggah lebih dari 48 jam lalu. Pesannya di channel kemungkinan besar tidak bisa dihapus bot dan hanya akan dihapus dari daftar app. File tetap ada di channel dan bisa dihapus manual dari Telegram.")
+            } else {
+                Text("Semua pesan file ini di channel Telegram, termasuk potongan chunk-nya, dan indeks lokalnya dihapus.")
+            }
         }
         .confirmationDialog("Hapus folder ini?",
                             isPresented: Binding(
@@ -865,6 +873,9 @@ struct ItemInfoSheet: View {
                     }
                     LabeledContent("Ukuran", value: formatBytes(liveItem.fileSize))
                     LabeledContent("Status", value: liveItem.status.label)
+                    if liveItem.likelyTooOldToDelete {
+                        LabeledContent("Hapus", value: "Pesan di channel sudah lebih dari 48 jam dan tidak bisa dihapus bot.")
+                    }
                     LabeledContent("Folder", value: store.folderName(liveItem.folderId))
                     if liveItem.isChunked {
                         LabeledContent("Potongan chunk", value: "\(liveItem.partCount) bagian")

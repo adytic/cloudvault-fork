@@ -86,6 +86,17 @@ struct VaultItem: Identifiable, Codable, Equatable {
     var isFilesOrigin: Bool { effectiveOrigin == "files" }
     var originLabel: String { isFilesOrigin ? "File" : "Galeri" }
 
+    // Heuristik batas hapus Bot API: pesan di channel kemungkinan besar
+    // sudah tidak bisa dihapus bot bila itemnya diunggah lebih dari
+    // 48 jam lalu (addedAt adalah tanggal unggah). Bukan bukti pasti,
+    // karena antrean besar bisa membuat unggahan selesai belakangan;
+    // respons error "message can't be deleted" tetap yang menentukan.
+    var likelyTooOldToDelete: Bool {
+        status == .done
+            && (telegramMessageId != nil || !(parts ?? []).isEmpty)
+            && addedAt < Date().addingTimeInterval(-48 * 3600)
+    }
+
     var partCount: Int { (parts?.count ?? 0) + (livePhoto?.parts?.count ?? 0) }
     var isChunked: Bool { partCount > 1 }
     // Item lama satu file di atas batas unduh Bot API, belum ter-chunk.
@@ -225,6 +236,19 @@ func sanitizeSecrets(_ text: String) -> String {
 
 func safeErrorText(_ error: Error) -> String {
     sanitizeSecrets((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+}
+
+// Bot API tidak bisa menghapus pesan yang sudah lebih dari 48 jam:
+// deleteMessage mengembalikan "Bad Request: message can't be deleted".
+// Kelas error ini bukan kegagalan umum; itemnya tetap bisa dihapus
+// dari daftar lokal, hanya pesannya yang tetap ada di channel.
+func isTooOldToDeleteError(_ error: Error) -> Bool {
+    let text = safeErrorText(error).lowercased()
+    return text.contains("can't be deleted")
+        || text.contains("can not be deleted")
+        || text.contains("cannot be deleted")
+        || text.contains("message is too old")
+        || text.contains("too old to delete")
 }
 
 func formatDuration(_ seconds: Double) -> String {

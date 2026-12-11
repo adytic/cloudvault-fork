@@ -6,6 +6,24 @@ import UIKit
 import MapKit
 import CoreLocation
 
+// Kaca cair untuk bar viewer. iOS 26 memakai glassEffect bawaan,
+// iOS 17 sampai 25 memakai material tipis dengan gelap tembus pandang
+// agar teks dan ikon tetap terbaca di foto terang maupun gelap.
+extension View {
+    @ViewBuilder
+    func cloudVaultLiquidGlass<S: Shape>(in shape: S) -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(
+                .regular.tint(Color.black.opacity(0.28)).interactive(),
+                in: shape
+            )
+        } else {
+            self.background(.ultraThinMaterial, in: shape)
+                .background(Color.black.opacity(0.28), in: shape)
+        }
+    }
+}
+
 // MARK: - Thumbnail
 
 struct ThumbnailView: View {
@@ -491,9 +509,14 @@ struct GalleryView: View {
 // MARK: - Viewer
 
 struct ViewerView: View {
+    @EnvironmentObject var store: Store
     let items: [VaultItem]
     let onClose: () -> Void
     @State private var currentId: UUID
+    @State private var controlsVisible = true
+    @State private var overrideItems: [VaultItem]?
+    @State private var showFullMap = false
+    @State private var fullMapFocusId: UUID?
 
     init(items: [VaultItem], initialId: UUID, onClose: @escaping () -> Void) {
         self.items = items
@@ -501,25 +524,54 @@ struct ViewerView: View {
         _currentId = State(initialValue: initialId)
     }
 
+    private var displayItems: [VaultItem] {
+        overrideItems ?? items
+    }
+
+    private var currentItem: VaultItem? {
+        store.item(id: currentId) ?? displayItems.first { $0.id == currentId }
+    }
+
     var body: some View {
-        ZStack(alignment: .topLeading) {
+        ZStack {
             Color.black.ignoresSafeArea()
             TabView(selection: $currentId) {
-                ForEach(items) { item in
-                    ViewerPage(item: item, onDeleted: onClose)
-                        .tag(item.id)
+                ForEach(displayItems) { item in
+                    ViewerPage(item: item, items: displayItems,
+                               currentId: $currentId, onClose: onClose,
+                               onDeleted: onClose,
+                               controlsVisible: $controlsVisible) { focus in
+                        fullMapFocusId = focus.id
+                        showFullMap = true
+                    }
+                    .tag(item.id)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            Button {
-                onClose()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title)
-                    .foregroundStyle(.white.opacity(0.9))
+        }
+        .task(id: currentId) {
+            // Metadata non-esensial ditunda sampai halaman berhenti:
+            // geser cepat membatalkan task ini, jadi reverse geocode
+            // dan ekstraksi metadata berat tidak jalan tiap ganti halaman.
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            if let currentItem {
+                await store.ensureMetadata(for: currentItem)
             }
-            .padding()
-            .accessibilityLabel("Tutup")
+        }
+        .fullScreenCover(isPresented: $showFullMap) {
+            if let focusId = fullMapFocusId,
+               let focus = store.item(id: focusId) ?? displayItems.first(where: { $0.id == focusId }) {
+                FullMapView(allItems: store.items, focusItem: focus) { selected in
+                    showFullMap = false
+                    if displayItems.contains(selected) {
+                        currentId = selected.id
+                    } else {
+                        overrideItems = [selected]
+                        currentId = selected.id
+                    }
+                }
+            }
         }
     }
 }
@@ -527,7 +579,13 @@ struct ViewerView: View {
 struct ViewerPage: View {
     @EnvironmentObject var store: Store
     let item: VaultItem
+    let items: [VaultItem]
+    @Binding var currentId: UUID
+    let onClose: () -> Void
     let onDeleted: () -> Void
+    @Binding var controlsVisible: Bool
+    let onOpenFullMap: (VaultItem) -> Void
+    @State private var showStillOnly = false
 
     @State private var image: UIImage?
     @State private var player: AVPlayer?
@@ -557,12 +615,34 @@ struct ViewerPage: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack {
             mediaArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            bottomBar
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        controlsVisible.toggle()
+                    }
+                }
+            if controlsVisible {
+                VStack(spacing: 0) {
+                    topBar
+                        .padding(.top, 8)
+                        .padding(.horizontal, 16)
+                    secondaryRow
+                        .padding(.top, 10)
+                        .padding(.horizontal, 16)
+                    Spacer()
+                    bottomToolbar
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 12)
+                }
+            }
         }
         .task(id: item.id) { await loadInitial() }
+        .onChange(of: currentId) { _, _ in
+            Task { await loadInitial() }
+        }
         .onDisappear { player?.pause() }
         .alert("Info", isPresented: Binding(
             get: { message != nil },
@@ -580,7 +660,11 @@ struct ViewerPage: View {
             }
             Button("Batal", role: .cancel) {}
         } message: {
-            Text("Pesan file ini di channel Telegram dan indeks lokalnya dihapus. Foto asli di galeri perangkat tidak ikut terhapus.")
+            if item.likelyTooOldToDelete {
+                Text("Item ini diunggah lebih dari 48 jam lalu. Pesannya di channel kemungkinan besar tidak bisa dihapus bot dan hanya akan dihapus dari daftar app. File tetap ada di channel dan bisa dihapus manual dari Telegram.")
+            } else {
+                Text("Pesan file ini di channel Telegram dan indeks lokalnya dihapus. Foto asli di galeri perangkat tidak ikut terhapus.")
+            }
         }
         .sheet(isPresented: $showInfo) { infoSheet }
         .sheet(isPresented: Binding(
@@ -632,23 +716,10 @@ struct ViewerPage: View {
         } else if liveItem.kind == .photo {
             if liveItem.isLivePhoto, let player {
                 VideoPlayer(player: player)
-            } else if liveItem.isLivePhoto, let livePhoto {
-                ZStack(alignment: .bottom) {
-                    LivePhotoPlayerView(livePhoto: livePhoto,
-                                        playTrigger: livePlayTrigger)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    Button {
-                        livePlayTrigger += 1
-                    } label: {
-                        Label("Putar Live Photo", systemImage: "livephoto.play")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.black.opacity(0.55), in: Capsule())
-                    }
-                    .padding(.bottom, 12)
-                }
+            } else if liveItem.isLivePhoto, let livePhoto, !showStillOnly {
+                LivePhotoPlayerView(livePhoto: livePhoto,
+                                    playTrigger: livePlayTrigger)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let image {
                 Image(uiImage: image)
                     .resizable()
@@ -771,41 +842,253 @@ struct ViewerPage: View {
         }
     }
 
-    private var bottomBar: some View {
-        VStack(spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(liveItem.fileName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text("\(liveItem.createdAt.formatted(date: .abbreviated, time: .shortened)) · \(formatBytes(liveItem.fileSize)) · \(liveItem.status.label)")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.75))
-                }
-                Spacer()
+    // MARK: - Kontrol viewer gaya Apple Photos
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button(action: onClose) {
+                circleIcon("chevron.left")
             }
-            HStack(spacing: 28) {
-                actionButton("Info", icon: "info.circle") { showInfo = true }
-                if liveItem.kind == .photo && liveItem.status == .done && !store.isFullyDownloaded(liveItem) {
-                    actionButton("Unduh asli", icon: "arrow.down.circle") {
+            .accessibilityLabel("Kembali")
+            headerPill
+            Menu {
+                if liveItem.kind == .photo, liveItem.status == .done,
+                   !store.isFullyDownloaded(liveItem) {
+                    Button {
                         Task { await downloadOriginal() }
+                    } label: {
+                        Label("Unduh asli", systemImage: "arrow.down.circle")
                     }
                 }
-                actionButton("Simpan", icon: "square.and.arrow.down") {
+                Button {
                     Task { await saveToGallery() }
+                } label: {
+                    Label("Simpan", systemImage: "square.and.arrow.down")
                 }
-                actionButton("Bagikan", icon: "square.and.arrow.up") {
+                Button {
                     Task { await share() }
+                } label: {
+                    Label("Bagikan", systemImage: "square.and.arrow.up")
                 }
-                actionButton("Hapus", icon: "trash", destructive: true) {
+                Button {
+                    store.toggleStar(liveItem)
+                } label: {
+                    Label((liveItem.isStarred ?? false) ? "Hapus bintang" : "Beri bintang",
+                          systemImage: (liveItem.isStarred ?? false) ? "heart.slash" : "heart")
+                }
+                Button { showInfo = true } label: {
+                    Label("Info", systemImage: "info.circle")
+                }
+                if let meta = liveItem.metadata,
+                   meta.latitude != nil, meta.longitude != nil {
+                    Button {
+                        onOpenFullMap(liveItem)
+                    } label: {
+                        Label("Tampilkan di Peta", systemImage: "map")
+                    }
+                }
+                Button(role: .destructive) {
                     showDeleteConfirm = true
+                } label: {
+                    Label("Hapus", systemImage: "trash")
                 }
+            } label: {
+                circleIcon("ellipsis")
             }
+            .accessibilityLabel("Menu aksi")
             .disabled(isBusy)
         }
-        .padding()
-        .background(Color.black.opacity(0.85))
+    }
+
+    private var headerPill: some View {
+        VStack(spacing: 1) {
+            if let place = liveItem.metadata?.shortPlaceName, !place.isEmpty {
+                Text(place)
+                    .font(.headline.weight(.semibold))
+                    .lineLimit(1)
+                Text(relativeDateText(for: liveItem))
+                    .font(.subheadline)
+                    .lineLimit(1)
+            } else {
+                Text(relativeDateText(for: liveItem))
+                    .font(.headline.weight(.semibold))
+                    .lineLimit(1)
+                Text(liveItem.fileName)
+                    .font(.caption)
+                    .lineLimit(1)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .cloudVaultLiquidGlass(in: Capsule())
+        .shadow(color: .black.opacity(0.35), radius: 6, x: 0, y: 2)
+        .accessibilityLabel(headerAccessibilityText(for: liveItem))
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "id_ID")
+        formatter.dateFormat = "HH.mm"
+        return formatter
+    }()
+
+    private static let relativeDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "id_ID")
+        formatter.dateFormat = "d MMM yyyy, HH.mm"
+        return formatter
+    }()
+
+    private func relativeDateText(for item: VaultItem) -> String {
+        let time = Self.timeFormatter.string(from: item.createdAt)
+        let calendar = Calendar.current
+        if calendar.isDateInToday(item.createdAt) {
+            return "Hari ini \(time)"
+        }
+        if calendar.isDateInYesterday(item.createdAt) {
+            return "Kemarin \(time)"
+        }
+        return Self.relativeDateFormatter.string(from: item.createdAt)
+    }
+
+    private func headerAccessibilityText(for item: VaultItem) -> String {
+        if let place = item.metadata?.shortPlaceName, !place.isEmpty {
+            return "\(place), \(relativeDateText(for: item))"
+        }
+        return "\(relativeDateText(for: item)), \(item.fileName)"
+    }
+
+    private var secondaryRow: some View {
+        HStack {
+            if liveItem.isLivePhoto {
+                livePill
+            }
+            Spacer()
+        }
+    }
+
+    private var livePill: some View {
+        HStack(spacing: 6) {
+            Button {
+                showStillOnly = false
+                Task { await playLivePhoto() }
+            } label: {
+                Label("LIVE", systemImage: "livephoto")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+            }
+            .accessibilityLabel("Putar Live Photo")
+            Divider().frame(height: 16)
+            Menu {
+                Button {
+                    showStillOnly = false
+                    Task { await playLivePhoto() }
+                } label: {
+                    Label("Putar Live Photo", systemImage: "livephoto.play")
+                }
+                Button {
+                    showStillOnly.toggle()
+                } label: {
+                    Label(showStillOnly ? "Tampilkan Live Photo" : "Tampilkan foto still saja",
+                          systemImage: showStillOnly ? "livephoto" : "photo")
+                }
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Opsi Live Photo")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.vertical, 7)
+        .cloudVaultLiquidGlass(in: Capsule())
+        .disabled(isBusy || isDownloading)
+    }
+
+    private var bottomToolbar: some View {
+        HStack(spacing: 16) {
+            Button {
+                Task { await share() }
+            } label: {
+                circleIcon("square.and.arrow.up")
+            }
+            .accessibilityLabel("Bagikan")
+            HStack(spacing: 28) {
+                Button {
+                    store.toggleStar(liveItem)
+                } label: {
+                    Image(systemName: (liveItem.isStarred ?? false) ? "heart.fill" : "heart")
+                        .font(.title3)
+                        .foregroundStyle((liveItem.isStarred ?? false) ? .red : .white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel((liveItem.isStarred ?? false) ? "Hapus bintang" : "Beri bintang")
+                Button {
+                    showInfo = true
+                } label: {
+                    Image(systemName: "info.circle")
+                        .font(.title3)
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Info")
+                Menu {
+                    if let meta = liveItem.metadata,
+                       meta.latitude != nil, meta.longitude != nil {
+                        Button {
+                            onOpenFullMap(liveItem)
+                        } label: {
+                            Label("Tampilkan di Peta", systemImage: "map")
+                        }
+                    }
+                    if liveItem.kind == .photo, liveItem.status == .done,
+                       !store.isFullyDownloaded(liveItem) {
+                        Button {
+                            Task { await downloadOriginal() }
+                        } label: {
+                            Label("Unduh asli", systemImage: "arrow.down.circle")
+                        }
+                    }
+                    Button {
+                        Task { await saveToGallery() }
+                    } label: {
+                        Label("Simpan", systemImage: "square.and.arrow.down")
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.title3)
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Menu cepat")
+            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 2)
+            .cloudVaultLiquidGlass(in: Capsule())
+            Button {
+                showDeleteConfirm = true
+            } label: {
+                circleIcon("trash")
+            }
+            .accessibilityLabel("Hapus")
+        }
+        .disabled(isBusy)
+    }
+
+    private func circleIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.headline.weight(.semibold))
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .cloudVaultLiquidGlass(in: Circle())
     }
 
     private func actionButton(_ title: String, icon: String, destructive: Bool = false,
@@ -857,6 +1140,11 @@ struct ViewerPage: View {
                 .foregroundStyle(.secondary)
             if abs(liveItem.addedAt.timeIntervalSince(liveItem.createdAt)) > 60 {
                 Text("Diunggah \(liveItem.addedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if liveItem.likelyTooOldToDelete {
+                Text("Pesan di channel sudah lebih dari 48 jam dan tidak bisa dihapus bot.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -1001,21 +1289,46 @@ struct ViewerPage: View {
 
     private func mapCard(latitude: Double, longitude: Double, placeName: String?) -> some View {
         let coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
-        return VStack(alignment: .leading, spacing: 0) {
-            Map(initialPosition: .region(MKCoordinateRegion(
-                center: coordinate,
-                span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
-            ))) {
-                Marker(placeName ?? "Lokasi", coordinate: coordinate)
+        return Button {
+            // Sheet info ditutup dulu agar peta layar penuh tampil
+            // dari viewer, bukan menumpuk di atas sheet.
+            showInfo = false
+            Task {
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                onOpenFullMap(liveItem)
             }
-            .frame(height: 180)
-            .allowsHitTesting(false)
-            if let placeName {
-                Text(placeName)
-                    .font(.subheadline.weight(.medium))
-                    .padding()
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                Map(initialPosition: .region(MKCoordinateRegion(
+                    center: coordinate,
+                    span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
+                ))) {
+                    Marker(placeName ?? "Lokasi", coordinate: coordinate)
+                }
+                .frame(height: 180)
+                .allowsHitTesting(false)
+                if let placeName {
+                    Text(placeName)
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal)
+                        .padding(.top, 12)
+                }
+                HStack {
+                    Text("Ketuk peta untuk layar penuh")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 10)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Buka peta layar penuh")
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
@@ -1040,7 +1353,29 @@ struct ViewerPage: View {
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
+    // Jarak halaman dari halaman aktif. Halaman yang jauh tidak
+    // memuat gambar penuh sampai menjadi tetangga halaman aktif,
+    // jadi geser cepat tidak memicu puluhan decode gambar sekaligus.
+    private var pageDistance: Int {
+        guard let index = items.firstIndex(where: { $0.id == item.id }),
+              let current = items.firstIndex(where: { $0.id == currentId })
+        else { return 0 }
+        return abs(index - current)
+    }
+
+    // Decode gambar di luar main thread agar tampil pertama kali
+    // tidak menahan gestur geser.
+    private static func decodedImage(at url: URL) async -> UIImage? {
+        await Task.detached(priority: .userInitiated) {
+            guard let raw = UIImage(contentsOfFile: url.path) else { return nil }
+            return raw.preparingForDisplay() ?? raw
+        }.value
+    }
+
     private func loadInitial() async {
+        if pageDistance > 1 { return }
+        if player != nil { return }
+        if image != nil, livePhoto != nil || !liveItem.isLivePhoto { return }
         if liveItem.kind == .video {
             if let url = store.downloadedURL(for: liveItem) {
                 player = AVPlayer(url: url)
@@ -1051,13 +1386,13 @@ struct ViewerPage: View {
         if liveItem.isLivePhoto, store.isFullyDownloaded(liveItem),
            let still = store.downloadedURL(for: liveItem),
            let paired = store.pairedDownloadedURL(for: liveItem) {
-            image = UIImage(contentsOfFile: still.path)
+            image = await Self.decodedImage(at: still)
             livePhoto = await Self.makeLivePhoto(still: still, paired: paired,
                                                  placeholder: image)
             if livePhoto != nil { return }
         }
         if let url = store.downloadedURL(for: liveItem),
-           let loaded = UIImage(contentsOfFile: url.path) {
+           let loaded = await Self.decodedImage(at: url) {
             image = loaded
             if !liveItem.isLivePhoto { return }
         }
@@ -1113,7 +1448,8 @@ struct ViewerPage: View {
                 }
             }
         } else if let name = liveItem.thumbnailName {
-            image = UIImage(contentsOfFile: LocalFiles.thumbsDir.appendingPathComponent(name).path)
+            image = await Self.decodedImage(
+                at: LocalFiles.thumbsDir.appendingPathComponent(name))
         }
     }
 
@@ -1277,7 +1613,12 @@ struct ViewerPage: View {
         isBusy = true
         defer { isBusy = false }
         do {
-            try await store.delete(liveItem)
+            let leftChannelMessages = try await store.delete(liveItem)
+            if leftChannelMessages {
+                // Pesan ditampilkan di alert tingkat app, karena viewer
+                // ditutup oleh onDeleted() di bawah.
+                store.statusMessage = "Dihapus dari app. Beberapa pesan di channel tidak bisa dihapus bot karena sudah lebih dari 48 jam."
+            }
             onDeleted()
         } catch {
             message = "Gagal menghapus: \(safeErrorText(error))"

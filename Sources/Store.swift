@@ -1861,8 +1861,12 @@ final class Store: ObservableObject {
                 UserDefaults.standard.removeObject(forKey: key)
             }
             var failures = missingBotCount
+            var tooOldCount = 0
             var next = 0
-            await withTaskGroup(of: Bool.self) { group in
+            // Kode hasil: 0 terhapus, 1 gagal, 2 terlalu lama untuk dihapus bot.
+            // Pesan lebih dari 48 jam bukan kegagalan batch dan item tidak
+            // dikembalikan ke antrean.
+            await withTaskGroup(of: Int.self) { group in
                 func launch() {
                     guard next < channelTargets.count else { return }
                     let target = channelTargets[next]
@@ -1876,16 +1880,19 @@ final class Store: ObservableObject {
                         do {
                             try await target.api.deleteMessage(
                                 chatId: channel, messageId: target.messageId)
-                            return true
+                            return 0
                         } catch {
                             let text = safeErrorText(error)
-                            return text.localizedCaseInsensitiveContains("not found")
+                            if text.localizedCaseInsensitiveContains("not found") { return 0 }
+                            if isTooOldToDeleteError(error) { return 2 }
+                            return 1
                         }
                     }
                 }
                 for _ in 0..<min(3, channelTargets.count) { launch() }
-                while let ok = await group.next() {
-                    if !ok { failures += 1 }
+                while let code = await group.next() {
+                    if code == 1 { failures += 1 }
+                    if code == 2 { tooOldCount += 1 }
                     launch()
                 }
             }
@@ -1893,6 +1900,11 @@ final class Store: ObservableObject {
                 await MainActor.run { [weak self] in
                     self?.statusMessage =
                         "Antrean dihapus. \(failures) pesan di channel gagal dibersihkan."
+                }
+            } else if tooOldCount > 0 {
+                await MainActor.run { [weak self] in
+                    self?.statusMessage =
+                        "Antrean dihapus. Beberapa pesan di channel tidak bisa dihapus bot karena sudah lebih dari 48 jam."
                 }
             }
         }
@@ -2541,7 +2553,7 @@ final class Store: ObservableObject {
         let needsExtraction = current.metadata == nil
             || (current.metadata?.deviceModel == nil && current.kind != .file)
             || (current.metadata?.captureDate == nil && current.kind != .file)
-            || (current.metadata?.placeName == nil && current.metadata?.latitude != nil)
+            || (current.metadata?.placeName == nil && current.metadata?.placeNameChecked != true && current.metadata?.latitude != nil)
         guard needsExtraction else { return }
         var updated = current
         var extracted: MediaMetadata?
@@ -2583,7 +2595,10 @@ final class Store: ObservableObject {
         update(updated)
     }
 
-    func delete(_ item: VaultItem) async throws {
+    // Mengembalikan true bila ada pesan channel yang tidak bisa dihapus
+    // bot karena sudah lebih dari 48 jam; itemnya tetap terhapus lokal.
+    @discardableResult
+    func delete(_ item: VaultItem) async throws -> Bool {
         // Item yang sedang diupload dihapus lewat jalur batal agar transfer
         // berhenti dulu dan potongan yang baru tercatat ikut terhapus.
         // Jalur batal itu sendiri memanggil delete lagi dengan penanda
@@ -2592,8 +2607,9 @@ final class Store: ObservableObject {
            currentItem(item.id)?.status == .uploading {
             cancelRequestedIds.insert(item.id)
             task.cancel()
-            return
+            return false
         }
+        var hitTooOldToDelete = false
         if api != nil {
             // Hapus pesan memakai bot pemilik tiap potongan. Bila bot
             // pemilik sudah tidak terdaftar, berhenti dengan pesan
@@ -2628,6 +2644,13 @@ final class Store: ObservableObject {
                     let text = safeErrorText(error)
                     // Pesan yang sudah terhapus pada percobaan sebelumnya dilewati.
                     if text.localizedCaseInsensitiveContains("not found") { continue }
+                    // Pesan lebih dari 48 jam tidak bisa dihapus bot.
+                    // Lanjutkan potongan lain, lalu hapus lokal; jangan
+                    // gagalkan seluruh penghapusan dengan error mentah.
+                    if isTooOldToDeleteError(error) {
+                        hitTooOldToDelete = true
+                        continue
+                    }
                     throw error
                 }
             }
@@ -2657,6 +2680,7 @@ final class Store: ObservableObject {
         transfers.remove(itemId: item.id)
         items.removeAll { $0.id == item.id }
         saveIndex()
+        return hitTooOldToDelete
     }
     func removeLocalOnly(_ item: VaultItem) {
         downloadTasks[item.id]?.cancel()

@@ -30,6 +30,9 @@ struct MediaMetadata: Codable, Equatable {
     var codecName: String?
     var assetTraits: [String]?
     var captureDate: Date?
+    // True bila reverse geocode sudah pernah dicoba untuk koordinat ini,
+    // berhasil atau tidak, agar tidak diulang tiap item dibuka.
+    var placeNameChecked: Bool?
 
     var megapixels: Double? {
         guard let w = pixelWidth, let h = pixelHeight, w > 0, h > 0 else { return nil }
@@ -44,6 +47,22 @@ struct MediaMetadata: Codable, Equatable {
             return parts[1]
         }
         return parts.joined(separator: " ")
+    }
+
+    // Nama tempat singkat untuk header viewer: paling banyak dua bagian
+    // pertama dari placeName, misal daerah dan kecamatan atau kabupaten.
+    // Alamat lengkap tidak pernah ditampilkan di header.
+    var shortPlaceName: String? {
+        guard let placeName else { return nil }
+        let parts = placeName.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        var unique: [String] = []
+        for part in parts where !unique.contains(where: { $0.lowercased() == part.lowercased() }) {
+            unique.append(part)
+        }
+        guard !unique.isEmpty else { return nil }
+        return Array(unique.prefix(2)).joined(separator: ", ")
     }
 
     mutating func mergeMissing(from other: MediaMetadata) {
@@ -69,6 +88,7 @@ struct MediaMetadata: Codable, Equatable {
         if codecName == nil { codecName = other.codecName }
         if assetTraits == nil { assetTraits = other.assetTraits }
         if captureDate == nil { captureDate = other.captureDate }
+        if placeNameChecked == nil { placeNameChecked = other.placeNameChecked }
     }
 }
 
@@ -225,8 +245,13 @@ enum MetadataExtractor {
     }
 
     static func fillPlaceName(_ meta: inout MediaMetadata) async {
-        guard meta.placeName == nil,
-              let lat = meta.latitude, let lon = meta.longitude else { return }
+        guard meta.placeName == nil, meta.placeNameChecked != true,
+              let lat = meta.latitude, let lon = meta.longitude,
+              lat >= -90, lat <= 90, lon >= -180, lon <= 180,
+              !(lat == 0 && lon == 0) else { return }
+        // Ditandai sudah dicoba sebelum panggilan jaringan, agar hasil
+        // kosong pun tersimpan dan tidak diulang tiap buka.
+        meta.placeNameChecked = true
         let location = CLLocation(latitude: lat, longitude: lon)
         let placemarks = try? await CLGeocoder().reverseGeocodeLocation(location)
         guard let placemark = placemarks?.first else { return }
