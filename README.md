@@ -73,6 +73,11 @@ dibuat sendiri secara programatis.
 
 ## Batasan jujur
 
+- Bot API tidak bisa menghapus pesan yang sudah lebih dari 48 jam.
+  Menghapus item lama di app hanya menghapusnya dari daftar, thumbnail,
+  dan cache; pesannya tetap ada di channel dan harus dihapus manual
+  dari Telegram. Dialog hapus menyebut ini sebelum konfirmasi, dan
+  app tidak menampilkan error mentah untuk kasus ini.
 - Bot API Telegram membatasi upload 50 MB dan unduh 20 MB per dokumen.
   File besar diakali dengan chunking per 19 MB seperti di atas. Pengecualian:
   item lama dari versi sebelumnya yang sudah terlanjur tersimpan sebagai
@@ -451,3 +456,94 @@ Belum dipasang, butuh keputusan atau pertimbangan lebih lanjut:
   Library. Live Photo yang sudah terbackup sebelum versi ini hanya
   menyimpan foto stillnya; hapus lalu upload ulang bila video
   pasangannya juga ingin dicadangkan.
+
+## Versi 1.8.1
+
+- Menghapus item yang pesannya di channel sudah lebih dari 48 jam tidak
+  lagi gagal dengan alert mentah "message can't be deleted". Bot API
+  memang tidak bisa menghapus pesan seusia itu, dan tidak ada cara
+  bypass lewat Bot API. Dialog hapus menyebutnya sebelum konfirmasi,
+  item tetap terhapus dari daftar app, thumbnail, dan cache, dan
+  potongan lain yang masih bisa dihapus tetap dicoba. Pesan singkat
+  yang tampil: dihapus dari app, beberapa pesan di channel tidak bisa
+  dihapus bot karena sudah lebih dari 48 jam.
+- Hapus Antrean batch memperlakukan error usia pesan yang sama sebagai
+  selesai secara lokal, bukan kegagalan batch, dan item tidak kembali
+  ke antrean. Panel info menyebut batas 48 jam sekali, singkat.
+
+## Versi 1.8.2
+
+- Header tempat di viewer, seperti Apple Photos. Pil di atas tengah
+  menampilkan nama tempat singkat dari metadata GPS (paling banyak dua
+  bagian, misal daerah dan kecamatan atau kabupaten) dan di bawahnya
+  tanggal dan jam foto. Bila tidak ada GPS atau nama tempat belum
+  diketahui, pil hanya menampilkan tanggal dan jam, tanpa pil kosong.
+  Pil memakai latar gelap tembus pandang agar terbaca di atas foto
+  terang maupun gelap, berada di tengah sehingga tidak menutupi tombol
+  tutup, dan tampil atau sembunyi bersama kontrol viewer saat media
+  diketuk. Nama tempat yang belum ada dan ada GPS-nya dicari lewat
+  reverse geocode sekali saat foto dibuka, lalu disimpan ke metadata
+  agar tidak diulang tiap buka, termasuk bila hasilnya kosong.
+- Peta layar penuh dari panel Info. Menekan peta kecil di panel Info
+  membuka peta layar penuh yang berpusat di lokasi foto itu. Semua
+  item Galeri dan File yang punya GPS, paling banyak 300 terdekat lalu
+  terbaru, tampil sebagai pin thumbnail dari thumbnail yang sudah ada,
+  tanpa mengunduh file asli. Item berdekatan dikelompokkan menjadi
+  klaster thumbnail dengan angka jumlah; mengetuk klaster memperbesar
+  peta ke area klaster dan menampilkan strip foto klaster untuk
+  dipilih. Mengetuk pin atau foto di strip membuka foto itu di viewer.
+  Ada tombol tutup, tombol Sembunyikan atau Tampilkan Foto Di Sekitar,
+  dan tombol ganti jenis peta standar atau satelit. Item tanpa GPS
+  tidak tampil di peta dan tidak membuat peta gagal.
+
+## Versi 1.8.3
+
+- Viewer disamakan dengan referensi Apple Photos. Bar atas: tombol
+  kembali lingkaran di kiri, pil tengah berisi nama tempat singkat dan
+  di bawahnya tanggal relatif (Hari ini, Kemarin, atau tanggal singkat)
+  plus jam, dan tombol menu titik tiga lingkaran di kanan yang membuka
+  menu aksi lengkap (Unduh asli, Simpan, Bagikan, Bintang, Info,
+  Tampilkan di Peta, Hapus). Bila tidak ada nama tempat, pil
+  menampilkan tanggal relatif dan jam, dengan nama file kecil di
+  bawahnya.
+- Pil LIVE di kiri bawah bar atas, hanya untuk Live Photo: mengetuknya
+  memutar Live Photo, panah bawahnya membuka menu Putar Live Photo dan
+  Tampilkan foto still saja. Video tetap memakai kontrol putarnya
+  sendiri dan pil LIVE tidak tampil untuk foto biasa.
+- Pil kanan bawah bar atas menampilkan atau menyembunyikan strip film
+  thumbnail horizontal di atas toolbar bawah. Thumbnail item aktif
+  diberi bingkai aksen, mengetuk thumbnail berpindah ke foto itu, dan
+  strip ikut tampil atau sembunyi bersama semua kontrol saat media
+  diketuk.
+- Toolbar bawah: tombol Bagikan lingkaran di kiri, pil tengah berisi
+  Bintang, Info, dan menu cepat (Tampilkan di Peta, Unduh asli,
+  Simpan), serta tombol Hapus lingkaran di kanan dengan konfirmasi dan
+  aturan hapus 48 jam yang sama. Semua kontrol berlatar gelap
+  tembus pandang agar terbaca di atas foto terang maupun gelap.
+
+## Versi 1.8.5
+
+- Klaster peta layar penuh kini berbasis jarak geografis 100 meter,
+  bukan span layar: foto yang berjarak lebih dari 100 meter tetap
+  tampil sebagai pin atau klaster terpisah saat zoom out, dan klaster
+  100 meter dipecah menjadi pin individual saat zoom cukup dekat.
+- Peta lebih cepat: hanya wilayah yang terlihat yang dihitung
+  ulang setelah kamera berhenti, thumbnail pin dimuat malas secara
+  asinkron dalam ukuran 96 px dari file lokal yang sudah ada, dan
+  pemuatan pin yang keluar dari layar dibatalkan.
+- Susunan tombol, peta standar atau satelit, dan strip foto klaster
+  tetap seperti sebelumnya.
+
+## Versi 1.8.4
+
+- Strip film di viewer dihapus total, termasuk pil tumpukan fotonya,
+  agar geser antar foto dan video tidak lagi memuat puluhan thumbnail
+  strip di setiap halaman. Susunan tombol viewer 1.8.3 lainnya tetap.
+- Geser lebih ringan: metadata berat dan reverse geocode ditunda
+  350 ms sampai halaman berhenti, jadi geser cepat membatalkannya;
+  halaman yang jauh dari halaman aktif tidak memuat gambar penuh
+  sampai menjadi tetangga; gambar didecode di luar main thread.
+  Kualitas gambar tidak diturunkan.
+- Bar viewer menjadi liquid glass: bar atas, pil LIVE, dan toolbar
+  bawah memakai glassEffect di iOS 26, dengan fallback material tipis
+  bergelap tembus pandang di iOS 17 sampai 25 agar tetap terbaca.
