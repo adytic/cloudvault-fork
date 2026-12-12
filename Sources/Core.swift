@@ -65,6 +65,10 @@ struct VaultItem: Identifiable, Codable, Equatable {
     // Optional agar JSON lama tetap ter-decode; kosong berarti bot utama.
     var botId: String?
     var botUsername: String?
+    // Field baru v1.8.6: kunci burst Photo Library (burstIdentifier).
+    // Optional agar JSON lama tetap ter-decode; kosong berarti bukan
+    // bagian burst yang diketahui atau berasal dari Files/share sheet.
+    var burstKey: String?
     // Field baru v1.8.0: komponen video pasangan Live Photo. Optional
     // agar JSON lama tetap ter-decode. fileSize item adalah total
     // kedua komponen; ukuran foto still adalah sisanya.

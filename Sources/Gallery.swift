@@ -181,6 +181,101 @@ struct ThumbnailView: View {
     }
 }
 
+// MARK: - Pemutar video kustom
+
+// AVPlayerLayer tanpa chrome bawaan AVPlayerViewController. Kontrol
+// bawaan itulah yang menumpuk dengan bar atas dan toolbar viewer,
+// jadi video kini memakai layer polos dengan satu lapis kontrol
+// kustom (transport di tengah dan scrubber di atas toolbar bawah).
+final class PlayerLayerUIView: UIView {
+    var player: AVPlayer? {
+        didSet { playerLayer.player = player }
+    }
+    private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        playerLayer.videoGravity = .resizeAspect
+    }
+}
+
+struct PlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+    func makeUIView(context: Context) -> PlayerLayerUIView {
+        let view = PlayerLayerUIView()
+        view.player = player
+        view.backgroundColor = .black
+        return view
+    }
+    func updateUIView(_ view: PlayerLayerUIView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+}
+
+final class VideoPlaybackMonitor: ObservableObject {
+    @Published var progress: Double = 0
+    @Published var duration: Double = 0
+    @Published var isPlaying = false
+    var scrubbing = false
+    private var timeObserver: Any?
+    private weak var player: AVPlayer?
+
+    func attach(_ player: AVPlayer) {
+        detach()
+        self.player = player
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self, weak player] time in
+            guard let self, let player else { return }
+            let total = player.currentItem?.duration.seconds ?? 0
+            if total.isFinite, total > 0 {
+                duration = total
+                if !scrubbing {
+                    progress = min(max(time.seconds / total, 0), 1)
+                }
+            }
+            isPlaying = player.timeControlStatus == .playing
+        }
+    }
+
+    deinit { detach() }
+
+    func detach() {
+        if let timeObserver, let player {
+            player.removeTimeObserver(timeObserver)
+        }
+        timeObserver = nil
+        player = nil
+    }
+
+    func togglePlay(_ player: AVPlayer) {
+        if player.timeControlStatus == .playing {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    func skip(_ player: AVPlayer, by seconds: Double) {
+        guard let item = player.currentItem else { return }
+        let total = item.duration.seconds
+        var target = player.currentTime().seconds + seconds
+        target = max(target, 0)
+        if total.isFinite { target = min(target, total) }
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+    }
+
+    func seek(_ player: AVPlayer, progress: Double) {
+        guard let item = player.currentItem,
+              item.duration.seconds.isFinite, item.duration.seconds > 0 else { return }
+        player.seek(to: CMTime(seconds: progress * item.duration.seconds,
+                               preferredTimescale: 600))
+    }
+}
+
 // MARK: - Gallery
 
 private struct DayGroup: Identifiable {
@@ -206,6 +301,8 @@ struct GalleryView: View {
     @State private var searchText = ""
     @State private var filter: GalleryFilter = .all
     @State private var selectedId: UUID?
+    @State private var showStack = false
+    @State private var stackItems: [VaultItem] = []
 
     private var galleryItems: [VaultItem] {
         store.items.filter { $0.isGalleryOrigin }
@@ -305,16 +402,27 @@ struct GalleryView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button("Kolom lebih sedikit (lebih besar)") {
-                            store.setGridColumns(store.gridColumns - 1)
+                        Section("Kolom") {
+                            Button("Lebih sedikit (\(store.gridColumns) kolom)") {
+                                store.setGridColumns(store.gridColumns - 1)
+                            }
+                            Button("Lebih banyak (\(store.gridColumns) kolom)") {
+                                store.setGridColumns(store.gridColumns + 1)
+                            }
                         }
-                        Button("Kolom lebih banyak (lebih rapat)") {
-                            store.setGridColumns(store.gridColumns + 1)
+                        Section("Jarak antar foto") {
+                            Button("Rapat (1 pt)") { store.setGridSpacing(1) }
+                            Button("Standar (2 pt)") { store.setGridSpacing(2) }
+                            Button("Longgar (4 pt)") { store.setGridSpacing(4) }
+                        }
+                        Section("Tata letak") {
+                            Button("Kotak") { store.setGridLayoutMosaic(false) }
+                            Button("Mosaik") { store.setGridLayoutMosaic(true) }
                         }
                     } label: {
                         Image(systemName: "square.grid.3x3")
                     }
-                    .accessibilityLabel("Atur jumlah kolom")
+                    .accessibilityLabel("Atur grid galeri")
                 }
             }
             .fullScreenCover(isPresented: Binding(
@@ -326,6 +434,42 @@ struct GalleryView: View {
                         self.selectedId = nil
                     }
                 }
+            }
+            .sheet(isPresented: $showStack) {
+                NavigationStack {
+                    ScrollView {
+                        LazyVGrid(
+                            columns: Array(repeating: GridItem(.flexible(), spacing: store.gridSpacing),
+                                           count: 3),
+                            spacing: store.gridSpacing
+                        ) {
+                            ForEach(stackItems) { item in
+                                Button {
+                                    showStack = false
+                                    let target = item.id
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                        selectedId = target
+                                    }
+                                } label: {
+                                    Color.clear
+                                        .aspectRatio(1, contentMode: .fit)
+                                        .overlay { ThumbnailView(item: item) }
+                                        .clipped()
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 2)
+                    }
+                    .navigationTitle("Foto burst (\(stackItems.count))")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Selesai") { showStack = false }
+                        }
+                    }
+                }
+                .presentationDetents([.medium, .large])
             }
         }
     }
@@ -364,15 +508,7 @@ struct GalleryView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal)
-                                LazyVGrid(
-                                    columns: Array(repeating: GridItem(.flexible(), spacing: 2),
-                                                   count: store.gridColumns),
-                                    spacing: 2
-                                ) {
-                                    ForEach(day.items) { item in
-                                        cell(item)
-                                    }
-                                }
+                                dayGrid(day.items)
                             }
                         }
                     }
@@ -396,74 +532,291 @@ struct GalleryView: View {
         )
     }
 
-    private func cell(_ item: VaultItem) -> some View {
-        Button {
-            selectedId = item.id
-        } label: {
-            // Sel persegi persis selebar kolom, full-bleed ala Apple Photos.
-            // Color.clear menentukan ukuran, thumbnail dan badge hanya overlay.
-            Color.clear
-                .aspectRatio(1, contentMode: .fit)
-                .overlay {
-                    ThumbnailView(item: item)
-                }
-                .overlay(alignment: .bottomLeading) {
-                    if item.isLivePhoto {
-                        Text("LIVE")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.55), in: Capsule())
-                            .padding(5)
-                            .accessibilityLabel("Live Photo")
-                    } else if item.kind == .video {
-                        HStack(spacing: 4) {
-                            Image(systemName: "play.fill")
-                            if let duration = item.duration ?? item.metadata?.durationSeconds {
-                                Text(formatDuration(duration))
+// MARK: - Entri grid dan tumpukan burst
+
+    struct GalleryEntry: Identifiable {
+        let id: UUID
+        let items: [VaultItem]
+        var representative: VaultItem { items[0] }
+        var isStack: Bool { items.count > 1 }
+    }
+
+    private func entries(for items: [VaultItem]) -> [GalleryEntry] {
+        guard store.burstStackingEnabled else {
+            return items.map { GalleryEntry(id: $0.id, items: [$0]) }
+        }
+        var result: [GalleryEntry] = []
+        var pending: [VaultItem] = []
+        func flush() {
+            if !pending.isEmpty {
+                result.append(GalleryEntry(id: pending[0].id, items: pending))
+                pending = []
+            }
+        }
+        for item in items {
+            if item.kind != .photo {
+                flush()
+                result.append(GalleryEntry(id: item.id, items: [item]))
+                continue
+            }
+            if let last = pending.last, Self.burstMatches(last, item) {
+                pending.append(item)
+            } else {
+                flush()
+                pending = [item]
+            }
+        }
+        flush()
+        return result
+    }
+
+    // Dua foto satu burst bila burstIdentifier sama, atau bila tidak ada
+    // identifier, berurutan dengan selisih pengambilan paling lama 2 detik
+    // dan koordinat GPS yang sama (dibulatkan ke 3 desimal, sekitar 100 m).
+    // Item yang sudah terbackup tidak berubah: pengelompokan ini hanya
+    // tampilan, tiap foto tetap item dan file Telegram terpisah.
+    private static func burstMatches(_ a: VaultItem, _ b: VaultItem) -> Bool {
+        if let keyA = a.burstKey, let keyB = b.burstKey, !keyA.isEmpty {
+            return keyA == keyB
+        }
+        if a.burstKey != nil || b.burstKey != nil { return false }
+        guard abs(a.createdAt.timeIntervalSince(b.createdAt)) <= 2 else { return false }
+        guard let metaA = a.metadata, let metaB = b.metadata,
+              let latA = metaA.latitude, let lonA = metaA.longitude,
+              let latB = metaB.latitude, let lonB = metaB.longitude else { return false }
+        return (latA * 1000).rounded() == (latB * 1000).rounded()
+            && (lonA * 1000).rounded() == (lonB * 1000).rounded()
+    }
+
+    // MARK: - Grid mosaik
+
+    private func mosaicSpan(for item: VaultItem) -> (colSpan: Int, rowSpan: Int) {
+        guard let w = item.metadata?.pixelWidth,
+              let h = item.metadata?.pixelHeight, w > 0, h > 0 else { return (1, 1) }
+        if Double(w) > Double(h) * 1.15 { return (2, 1) }
+        if Double(h) > Double(w) * 1.3 { return (1, 2) }
+        return (1, 1)
+    }
+
+    private struct MosaicPlacement {
+        let entry: GalleryEntry
+        let col: Int
+        let row: Int
+        let colSpan: Int
+        let rowSpan: Int
+    }
+
+    private struct MosaicLayout: Layout {
+        let entries: [GalleryEntry]
+        let columns: Int
+        let spacing: CGFloat
+        let spans: [(colSpan: Int, rowSpan: Int)]
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews,
+                          cache: inout ()) -> CGSize {
+            let width = proposal.width ?? 0
+            let unit = unitWidth(for: width)
+            let rows = placementRows()
+            let height = CGFloat(rows) * unit + spacing * CGFloat(max(rows - 1, 0))
+            return CGSize(width: width, height: height)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize,
+                           subviews: Subviews, cache: inout ()) {
+            let unit = unitWidth(for: bounds.width)
+            let (placements, _) = placements()
+            for (index, subview) in subviews.enumerated() {
+                guard index < placements.count else { continue }
+                let placement = placements[index]
+                let width = unit * CGFloat(placement.colSpan)
+                    + spacing * CGFloat(placement.colSpan - 1)
+                let height = unit * CGFloat(placement.rowSpan)
+                    + spacing * CGFloat(placement.rowSpan - 1)
+                let x = bounds.minX + CGFloat(placement.col) * (unit + spacing)
+                let y = bounds.minY + CGFloat(placement.row) * (unit + spacing)
+                subview.place(at: CGPoint(x: x, y: y),
+                              proposal: ProposedViewSize(width: width, height: height))
+            }
+        }
+
+        private func unitWidth(for width: CGFloat) -> CGFloat {
+            guard columns > 0 else { return width }
+            return (width - spacing * CGFloat(columns - 1)) / CGFloat(columns)
+        }
+
+        private func placementRows() -> Int {
+            placements().1
+        }
+
+        private func placements() -> ([MosaicPlacement], Int) {
+            var occupied = Set<String>()
+            var placements: [MosaicPlacement] = []
+            var maxRow = 0
+            for (index, entry) in entries.enumerated() {
+                let span = index < spans.count ? spans[index] : (colSpan: 1, rowSpan: 1)
+                let colSpan = min(span.colSpan, columns)
+                let rowSpan = span.rowSpan
+                var row = 0
+                var placed: MosaicPlacement?
+                while placed == nil {
+                    for col in 0...(columns - colSpan) {
+                        let free = (0..<rowSpan).allSatisfy { dr in
+                            (0..<colSpan).allSatisfy { dc in
+                                !occupied.contains("\(row + dr),\(col + dc)")
                             }
                         }
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(Color.black.opacity(0.55), in: Capsule())
-                        .padding(5)
-                    }
-                }
-                .overlay(alignment: .topTrailing) {
-                    statusIcon(item.status)
-                        .padding(5)
-                }
-                .overlay(alignment: .topLeading) {
-                    if let transfer = activeTransfer(for: item) {
-                        HStack(spacing: 3) {
-                            Image(systemName: transfer.phase.systemImage)
-                            Text(transfer.phase == .downloadingFromICloud
-                                 ? "iCloud \(transfer.percentText)"
-                                 : transfer.percentText)
+                        if free {
+                            placed = MosaicPlacement(entry: entry, col: col, row: row,
+                                                      colSpan: colSpan, rowSpan: rowSpan)
+                            break
                         }
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(
-                            transfer.phase == .downloadingFromICloud
-                                ? Color.cyan.opacity(0.85)
-                                : Color.black.opacity(0.55),
-                            in: Capsule())
-                        .padding(5)
-                        .accessibilityLabel(
-                            "\(transfer.phase.label) \(transfer.percentText)")
+                    }
+                    row += 1
+                }
+                guard let placed else { continue }
+                for dr in 0..<rowSpan {
+                    for dc in 0..<colSpan {
+                        occupied.insert("\(placed.row + dr),\(placed.col + dc)")
                     }
                 }
-                .clipped()
-                .contentShape(Rectangle())
+                placements.append(placed)
+                maxRow = max(maxRow, placed.row + rowSpan)
+            }
+            return (placements, maxRow)
+        }
+    }
+
+    @ViewBuilder
+    private func dayGrid(_ items: [VaultItem]) -> some View {
+        let list = entries(for: items)
+        if store.gridLayoutMosaic {
+            MosaicLayout(
+                entries: list,
+                columns: store.gridColumns,
+                spacing: store.gridSpacing,
+                spans: list.map { mosaicSpan(for: $0.representative) }
+            ) {
+                ForEach(list) { entry in
+                    entryCell(entry, square: false)
+                }
+            }
+        } else {
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: store.gridSpacing),
+                               count: store.gridColumns),
+                spacing: store.gridSpacing
+            ) {
+                ForEach(list) { entry in
+                    entryCell(entry, square: true)
+                }
+            }
+        }
+    }
+
+    private func entryCell(_ entry: GalleryEntry, square: Bool) -> some View {
+        let item = entry.representative
+        return Button {
+            if entry.isStack {
+                stackItems = entry.items
+                showStack = true
+            } else {
+                selectedId = item.id
+            }
+        } label: {
+            cellContent(item, square: square, stackCount: entry.isStack ? entry.items.count : nil)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(item.fileName), \(item.kind.label), \(item.status.label)")
+        .accessibilityLabel(entry.isStack
+            ? "Tumpukan burst, \(entry.items.count) foto, \(item.fileName)"
+            : "\(item.fileName), \(item.kind.label), \(item.status.label)")
     }
+
+    @ViewBuilder
+    private func cellContent(_ item: VaultItem, square: Bool, stackCount: Int?) -> some View {
+        // Sel persegi persis selebar kolom, full-bleed ala Apple Photos.
+        // Color.clear menentukan ukuran, thumbnail dan badge hanya overlay.
+        // Varian mosaik mengisi ukuran yang diberikan Layout, bukan persegi.
+        Group {
+            if square {
+                Color.clear
+                    .aspectRatio(1, contentMode: .fit)
+            } else {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .overlay {
+            ThumbnailView(item: item)
+        }
+        .overlay(alignment: .bottomLeading) {
+            if item.isLivePhoto {
+                Text("LIVE")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .padding(5)
+                    .accessibilityLabel("Live Photo")
+            } else if item.kind == .video {
+                HStack(spacing: 4) {
+                    Image(systemName: "play.fill")
+                    if let duration = item.duration ?? item.metadata?.durationSeconds {
+                        Text(formatDuration(duration))
+                    }
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.black.opacity(0.55), in: Capsule())
+                .padding(5)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if let stackCount {
+                HStack(spacing: 3) {
+                    Image(systemName: "square.stack.fill")
+                    Text("\(stackCount)")
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.black.opacity(0.55), in: Capsule())
+                .padding(5)
+                .accessibilityLabel("Tumpukan \(stackCount) foto")
+            } else {
+                statusIcon(item.status)
+                    .padding(5)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if let transfer = activeTransfer(for: item) {
+                HStack(spacing: 3) {
+                    Image(systemName: transfer.phase.systemImage)
+                    Text(transfer.phase == .downloadingFromICloud
+                         ? "iCloud \(transfer.percentText)"
+                         : transfer.percentText)
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(
+                    transfer.phase == .downloadingFromICloud
+                        ? Color.cyan.opacity(0.85)
+                        : Color.black.opacity(0.55),
+                    in: Capsule())
+                .padding(5)
+                .accessibilityLabel(
+                    "\(transfer.phase.label) \(transfer.percentText)")
+            }
+        }
+        .clipped()
+        .contentShape(Rectangle())
+    }
+
     private func activeTransfer(for item: VaultItem) -> TransferState? {
         if let upload = store.transferState(for: item, direction: .upload),
            upload.phase.isActive {
@@ -600,6 +953,8 @@ struct ViewerPage: View {
     @State private var shareURLs: [URL] = []
     @State private var livePhoto: PHLivePhoto?
     @State private var livePlayTrigger = 0
+    @StateObject private var videoMonitor = VideoPlaybackMonitor()
+    @State private var isScrubbingVideo = false
 
     private var liveItem: VaultItem {
         store.item(id: item.id) ?? item
@@ -633,14 +988,28 @@ struct ViewerPage: View {
                         .padding(.top, 10)
                         .padding(.horizontal, 16)
                     Spacer()
+                    if let player {
+                        videoScrubberRow(player: player)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 8)
+                            .padding(.bottom, 10)
+                    }
                     bottomToolbar
                         .padding(.horizontal, 20)
                         .padding(.bottom, 12)
                 }
             }
+            // Transport tengah melayang di tengah layar, di atas media,
+            // agar tidak menumpuk toolbar bawah atau scrubber.
+            if controlsVisible, let player {
+                videoCenterTransport(player: player)
+            }
         }
         .task(id: item.id) { await loadInitial() }
         .onChange(of: currentId) { _, _ in
+            if currentId != item.id {
+                player?.pause()
+            }
             Task { await loadInitial() }
         }
         .onDisappear { player?.pause() }
@@ -681,7 +1050,7 @@ struct ViewerPage: View {
     private var mediaArea: some View {
         if liveItem.kind == .video {
             if let player {
-                VideoPlayer(player: player)
+                PlayerLayerView(player: player)
             } else {
                 VStack(spacing: 16) {
                     ThumbnailView(item: liveItem, contentMode: .fit)
@@ -715,7 +1084,7 @@ struct ViewerPage: View {
             }
         } else if liveItem.kind == .photo {
             if liveItem.isLivePhoto, let player {
-                VideoPlayer(player: player)
+                PlayerLayerView(player: player)
             } else if liveItem.isLivePhoto, let livePhoto, !showStillOnly {
                 LivePhotoPlayerView(livePhoto: livePhoto,
                                     playTrigger: livePlayTrigger)
@@ -1091,6 +1460,89 @@ struct ViewerPage: View {
             .cloudVaultLiquidGlass(in: Circle())
     }
 
+// MARK: - Transport video kustom
+
+    // Satu-satunya kontrol video yang tampil: tombol putar dan lompat
+    // 10 detik di tengah, scrubber di atas toolbar bawah. Saat kontrol
+    // disembunyikan (ketuk video), tidak ada kontrol yang menumpuk.
+    private func videoCenterTransport(player: AVPlayer) -> some View {
+        HStack(spacing: 40) {
+            Button {
+                videoMonitor.skip(player, by: -10)
+            } label: {
+                Image(systemName: "gobackward.10")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 56, height: 56)
+                    .background(Color.black.opacity(0.45), in: Circle())
+            }
+            .accessibilityLabel("Mundur 10 detik")
+            Button {
+                videoMonitor.togglePlay(player)
+            } label: {
+                Image(systemName: videoMonitor.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.title.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 72, height: 72)
+                    .background(Color.black.opacity(0.45), in: Circle())
+            }
+            .accessibilityLabel(videoMonitor.isPlaying ? "Jeda video" : "Putar video")
+            Button {
+                videoMonitor.skip(player, by: 10)
+            } label: {
+                Image(systemName: "goforward.10")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 56, height: 56)
+                    .background(Color.black.opacity(0.45), in: Circle())
+            }
+            .accessibilityLabel("Maju 10 detik")
+        }
+        .shadow(color: .black.opacity(0.4), radius: 6, x: 0, y: 2)
+    }
+
+    private func videoScrubberRow(player: AVPlayer) -> some View {
+        HStack(spacing: 10) {
+            Text(Self.formatClock(videoMonitor.progress * videoMonitor.duration))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.white)
+                .frame(minWidth: 38, alignment: .trailing)
+            Slider(
+                value: Binding(
+                    get: { videoMonitor.progress },
+                    set: { videoMonitor.progress = $0 }
+                ),
+                in: 0...1,
+                onEditingChanged: { editing in
+                    isScrubbingVideo = editing
+                    videoMonitor.scrubbing = editing
+                    if !editing {
+                        videoMonitor.seek(player, progress: videoMonitor.progress)
+                    }
+                }
+            )
+            .tint(.white)
+            Text("-\(Self.formatClock(max(videoMonitor.duration - videoMonitor.progress * videoMonitor.duration, 0)))")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.white)
+                .frame(minWidth: 44, alignment: .leading)
+        }
+        .shadow(color: .black.opacity(0.5), radius: 4, x: 0, y: 1)
+        .accessibilityLabel("Posisi video")
+    }
+
+    private static func formatClock(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let total = Int(seconds.rounded())
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%d:%02d", minutes, secs)
+    }
+
     private func actionButton(_ title: String, icon: String, destructive: Bool = false,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -1378,7 +1830,9 @@ struct ViewerPage: View {
         if image != nil, livePhoto != nil || !liveItem.isLivePhoto { return }
         if liveItem.kind == .video {
             if let url = store.downloadedURL(for: liveItem) {
-                player = AVPlayer(url: url)
+                let newPlayer = AVPlayer(url: url)
+                player = newPlayer
+                videoMonitor.attach(newPlayer)
             }
             return
         }
@@ -1516,6 +1970,7 @@ struct ViewerPage: View {
                 // Cadangan: putar video pasangannya langsung.
                 let newPlayer = AVPlayer(url: paired)
                 player = newPlayer
+                videoMonitor.attach(newPlayer)
                 newPlayer.play()
             }
         } catch {
@@ -1532,6 +1987,7 @@ struct ViewerPage: View {
             let url = try await store.download(liveItem)
             let newPlayer = AVPlayer(url: url)
             player = newPlayer
+            videoMonitor.attach(newPlayer)
             newPlayer.play()
         } catch {
             if !(error is CancellationError) {

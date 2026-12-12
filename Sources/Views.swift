@@ -716,6 +716,35 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("Tampilan Galeri") {
+                    Stepper(value: Binding(
+                        get: { store.gridColumns },
+                        set: { store.setGridColumns($0) }
+                    ), in: 2...6) {
+                        Text("\(store.gridColumns) kolom")
+                    }
+                    Picker("Jarak antar foto", selection: Binding(
+                        get: { store.gridSpacing },
+                        set: { store.setGridSpacing($0) }
+                    )) {
+                        Text("Rapat").tag(CGFloat(1))
+                        Text("Standar").tag(CGFloat(2))
+                        Text("Longgar").tag(CGFloat(4))
+                    }
+                    .pickerStyle(.segmented)
+                    Picker("Tata letak", selection: Binding(
+                        get: { store.gridLayoutMosaic },
+                        set: { store.setGridLayoutMosaic($0) }
+                    )) {
+                        Text("Kotak").tag(false)
+                        Text("Mosaik").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Mosaik membuat foto landscape menempati lebar 2 kolom dan foto portrait tinggi menempati tinggi 2 baris, seperti Google Photos. Jumlah kolom juga bisa diubah dengan pinch di galeri.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("Upload otomatis") {
                     Toggle("Aktif", isOn: Binding(
                         get: { store.autoEnabled },
@@ -739,6 +768,14 @@ struct SettingsView: View {
                     Text(store.backfillOld
                          ? "Semua foto dan video di galeri yang belum terbackup akan masuk antrean."
                          : "Hanya foto dan video baru sejak upload otomatis diaktifkan yang masuk antrean.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Toggle("Upload foto burst/menumpuk", isOn: Binding(
+                        get: { store.burstStackingEnabled },
+                        set: { store.setBurstStackingEnabled($0) }
+                    ))
+                    .disabled(!store.autoEnabled)
+                    Text("Default mati. Saat aktif, foto burst dari Photo Library ditampilkan sebagai satu tumpukan di Galeri dengan badge jumlah, dan mengetuknya membuka isi tumpukan. Upload tetap mengirim tiap foto sebagai item terpisah dengan urutan burst terjaga, dan tidak mengubah item yang sudah terbackup. Opsi ini tidak berlaku untuk foto dari Files atau share sheet yang tidak punya penanda burst.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     photoAuthRow

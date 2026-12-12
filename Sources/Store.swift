@@ -53,6 +53,11 @@ final class Store: ObservableObject {
     let transfers = TransferCenter()
     @Published var uploadPaused = false
     @Published var gridColumns = 4
+    // Jarak antar sel grid galeri dalam poin, dan tata letak grid.
+    @Published var gridSpacing: CGFloat = 2
+    @Published var gridLayoutMosaic = false
+    // Default mati: foto burst tetap tampil dan terupload satu per satu.
+    @Published var burstStackingEnabled = false
     @Published var statusMessage: String?
 
     private let defaults = UserDefaults.standard
@@ -270,6 +275,9 @@ final class Store: ObservableObject {
         includeVideo = defaults.object(forKey: "includeVideo") as? Bool ?? true
         backfillOld = defaults.bool(forKey: "backfillOld")
         gridColumns = defaults.object(forKey: "gridColumns") as? Int ?? 4
+        gridSpacing = CGFloat(defaults.object(forKey: "gridSpacing") as? Double ?? 2)
+        gridLayoutMosaic = defaults.bool(forKey: "gridLayoutMosaic")
+        burstStackingEnabled = defaults.bool(forKey: "burstStackingEnabled")
         channelIsPublic = defaults.bool(forKey: "channelIsPublic")
         appLockEnabled = defaults.bool(forKey: "appLockEnabled")
         uploadPaused = defaults.bool(forKey: "uploadPaused")
@@ -732,6 +740,21 @@ final class Store: ObservableObject {
         defaults.set(gridColumns, forKey: "gridColumns")
     }
 
+    func setGridSpacing(_ value: CGFloat) {
+        gridSpacing = min(6, max(1, value))
+        defaults.set(Double(gridSpacing), forKey: "gridSpacing")
+    }
+
+    func setGridLayoutMosaic(_ value: Bool) {
+        gridLayoutMosaic = value
+        defaults.set(value, forKey: "gridLayoutMosaic")
+    }
+
+    func setBurstStackingEnabled(_ value: Bool) {
+        burstStackingEnabled = value
+        defaults.set(value, forKey: "burstStackingEnabled")
+    }
+
     func requestPhotoAccess() async {
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         photoAuth = status
@@ -808,6 +831,7 @@ final class Store: ObservableObject {
             )
             item.livePhoto = live
             item.metadata = MetadataExtractor.basic(asset: asset, fileName: fileName)
+            item.burstKey = asset.burstIdentifier
             item.origin = "gallery"
             newItems.append(item)
         }
@@ -1938,6 +1962,7 @@ final class Store: ObservableObject {
         )
         item.livePhoto = live
         item.metadata = MetadataExtractor.basic(asset: asset, fileName: item.fileName)
+        item.burstKey = asset.burstIdentifier
         item.folderId = folderId
         item.origin = origin
         items.append(item)
