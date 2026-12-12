@@ -521,6 +521,27 @@ Belum dipasang, butuh keputusan atau pertimbangan lebih lanjut:
   aturan hapus 48 jam yang sama. Semua kontrol berlatar gelap
   tembus pandang agar terbaca di atas foto terang maupun gelap.
 
+## Versi 1.8.6
+
+- Viewer video kini memakai AVPlayerLayer polos, tanpa chrome bawaan
+  AVPlayerViewController yang menumpuk bar atas dan toolbar. Satu
+  lapis kontrol kustom: tombol putar dan lompat 10 detik di tengah,
+  scrubber dengan waktu di atas toolbar bawah, dan bar atas serta
+  toolbar bawah (Bagikan, Bintang, Info, Hapus) yang tampil bersamaan
+  saat kontrol ditampilkan. Ketuk video menyembunyikan semua kontrol.
+- Grid galeri bisa dikustom dan compact: jumlah kolom 2 sampai 6
+  (tetap bisa pinch), jarak antar foto 1, 2, atau 4 pt, dan tata letak
+  Mosaik yang membuat foto landscape selebar 2 kolom dan foto
+  portrait tinggi setinggi 2 baris. Pilihan tersimpan di Pengaturan
+  dan di menu grid galeri, pengelompokan tanggal tetap, kualitas
+  thumbnail tidak diturunkan.
+- Opsi baru di Pengaturan, default mati: "Upload foto burst/menumpuk".
+  Saat aktif, foto burst Photo Library tampil sebagai satu tumpukan
+  dengan badge jumlah; mengetuknya membuka isi tumpukan. Upload tetap
+  mengirim tiap foto terpisah dengan urutan terjaga, item yang sudah
+  terbackup tidak berubah, dan opsi tidak berlaku untuk foto dari
+  Files atau share sheet tanpa penanda burst.
+
 ## Versi 1.8.5
 
 - Klaster peta layar penuh kini berbasis jarak geografis 100 meter,
