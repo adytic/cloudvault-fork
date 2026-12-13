@@ -57,7 +57,7 @@ struct RootView: View {
 
             // Layar privasi: isi app tidak terlihat di app switcher.
             if scenePhase != .active && !isAuthenticating {
-                privacyCover
+                PrivacyCurtain()
             }
 
             if isLocked && store.appLockEnabled {
@@ -132,19 +132,6 @@ struct RootView: View {
                     .tag(VaultTab.transfers).badge(transferBadge)
                 GalleryTab(page: .search, tab: $tab)
                     .tabItem { Label("Cari", systemImage: "magnifyingglass") }.tag(VaultTab.search)
-            }
-        }
-    }
-
-    private var privacyCover: some View {
-        ZStack {
-            Color(.systemBackground).ignoresSafeArea()
-            VStack(spacing: 12) {
-                Image(systemName: "cloud.fill")
-                    .font(.system(size: 48))
-                    .foregroundStyle(.blue)
-                Text("CloudVault Fork")
-                    .font(.headline)
             }
         }
     }
@@ -240,6 +227,10 @@ private extension Store {
             // Live Photo metadata so recovery must offer the separate motion clip.
             fixtureDocuments = ["still": still, "motion": clip]
             var photo = VaultItem(fileName: "Pemulihan.jpg", kind: .photo, status: .done, createdAt: Date())
+            photo.metadata = MediaMetadata(pixelWidth: 96, pixelHeight: 96, formatName: "JPEG",
+                deviceMake: "Apple", deviceModel: "iPhone 15", lensModel: "Kamera belakang",
+                focalLengthMM: 5.96, focalLength35MM: 52, aperture: 1.6, iso: 80,
+                shutterSeconds: 1.0 / 14, exposureBiasEV: 0, flashFired: true, captureDate: Date())
             photo.telegramFileId = "still"
             photo.fileSize = Int64(still.count + clip.count)
             photo.sha256 = hash(still)
@@ -260,3 +251,23 @@ private extension Store {
     }
 }
 #endif
+
+struct PrivacyCurtain: View {
+    @Environment(\.scenePhase) private var phase
+    var body: some View {
+        if phase != .active { cover }
+    }
+
+    private var cover: some View {
+        ZStack {
+            Color(.systemBackground).ignoresSafeArea()
+            VStack(spacing: 12) {
+                Image(systemName: "cloud.fill")
+                    .font(.system(size: 48))
+                    .foregroundStyle(.blue)
+                Text("CloudVault Fork")
+                    .font(.headline)
+            }
+        }
+    }
+}

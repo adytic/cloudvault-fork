@@ -75,6 +75,14 @@ final class NavigationUITests: XCTestCase {
         shot.name = "Pemulihan tanpa foto asli"
         shot.lifetime = .keepAlways
         add(shot)
+        app.buttons["Info"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Apple iPhone 15"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["Pemulihan.jpg"].exists)
+        let info = XCTAttachment(screenshot: app.screenshot())
+        info.name = "Info foto"
+        info.lifetime = .keepAlways
+        add(info)
+        app.buttons["Selesai"].firstMatch.tap()
         app.buttons["Kembali"].firstMatch.tap()
         XCTAssertTrue(cell.waitForExistence(timeout: 5))
         cell.tap()

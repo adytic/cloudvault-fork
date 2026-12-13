@@ -1155,6 +1155,7 @@ struct ViewerView: View {
                 await store.ensureMetadata(for: currentItem)
             }
         }
+        .overlay { PrivacyCurtain() }
         .fullScreenCover(isPresented: $showFullMap) {
             if let focusId = fullMapFocusId,
                let focus = store.item(id: focusId) ?? displayItems.first(where: { $0.id == focusId }) {
@@ -1193,6 +1194,7 @@ struct ViewerPage: View {
     @State private var message: String?
     @State private var showDeleteConfirm = false
     @State private var showInfo = false
+    @State private var infoHeight: PresentationDetent = .large
     @State private var shareURLs: [URL] = []
     @State private var livePhoto: PHLivePhoto?
     @State private var livePlayTrigger = 0
@@ -1840,7 +1842,8 @@ struct ViewerPage: View {
                     dateCard
                     deviceCard
                     if let meta = liveItem.metadata,
-                       let lat = meta.latitude, let lon = meta.longitude {
+                       let lat = meta.latitude, let lon = meta.longitude,
+                       CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: lat, longitude: lon)) {
                         mapCard(latitude: lat, longitude: lon, placeName: meta.placeName)
                     }
                     backupCard
@@ -1857,164 +1860,111 @@ struct ViewerPage: View {
             }
             .task { await store.ensureMetadata(for: liveItem) }
         }
-        .presentationDetents([.medium, .large])
+        .overlay { PrivacyCurtain() }
+        .presentationDetents([.medium, .large], selection: $infoHeight)
+        .presentationDragIndicator(.visible)
     }
 
     private var idLocale: Locale { Locale(identifier: "id_ID") }
 
     private var dateCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(liveItem.createdAt.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(idLocale)))
-                .font(.headline)
-            Text("pukul \(liveItem.createdAt.formatted(.dateTime.hour().minute().locale(idLocale)))")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            if abs(liveItem.addedAt.timeIntervalSince(liveItem.createdAt)) > 60 {
-                Text("Diunggah \(liveItem.addedAt.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            if liveItem.likelyTooOldToDelete {
-                Text("Pesan di channel sudah lebih dari 48 jam dan tidak bisa dihapus bot.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            HStack(spacing: 6) {
-                Image(systemName: liveItem.status == .done ? "checkmark.icloud" : "icloud")
-                Text((liveItem.fileName as NSString).deletingPathExtension)
-                if let traits = liveItem.metadata?.assetTraits, !traits.isEmpty {
-                    Text("· \(traits.joined(separator: ", "))")
-                        .foregroundStyle(.secondary)
+        HStack(spacing: 14) {
+            ThumbnailView(item: liveItem)
+                .frame(width: 72, height: 82)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(liveItem.fileName)
+                    .font(.headline).lineLimit(2).truncationMode(.middle)
+                    .textSelection(.enabled)
+                let date = liveItem.metadata?.captureDate ?? liveItem.createdAt
+                Text(date.formatted(.dateTime.weekday(.abbreviated).day().month(.wide).year().hour().minute().locale(idLocale)))
+                    .font(.subheadline).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    if liveItem.isLivePhoto {
+                        Label("LIVE", systemImage: "livephoto")
+                    }
+                    if let traits = liveItem.metadata?.assetTraits {
+                        Text(traits.filter { $0.lowercased() != "live photo" }.joined(separator: " · "))
+                    }
                 }
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 4)
     }
 
-    @ViewBuilder
+    private func metric(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.subheadline.weight(.semibold)).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
     private var deviceCard: some View {
         let meta = liveItem.metadata
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
+        let ext = (liveItem.fileName as NSString).pathExtension.uppercased()
+        let format = meta?.formatName ?? ext
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 9) {
+                Image(systemName: liveItem.kind == .video ? "video.fill" : "camera.fill")
+                    .foregroundStyle(.blue)
                 Text(meta?.deviceName ?? liveItem.kind.label)
                     .font(.headline)
-                Spacer()
-                if let format = meta?.formatName {
-                    Text(format)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.secondary.opacity(0.18), in: Capsule())
-                }
-                if meta?.flashFired == true {
-                    Image(systemName: "bolt.fill")
-                        .font(.caption)
-                        .padding(6)
-                        .background(Color.secondary.opacity(0.18), in: Circle())
-                        .accessibilityLabel("Flash menyala")
+                Spacer(minLength: 0)
+                if !format.isEmpty {
+                    Text(format).font(.caption.bold())
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(.quaternary, in: Capsule())
                 }
             }
-            .padding(.bottom, 10)
-            if let lens = lensLine(meta) {
-                Divider()
-                Text(lens)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 10)
+            if let lens = meta?.lensModel, !lens.isEmpty {
+                Text(lens).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            if let sizeLine = sizeLine(meta) {
-                Divider()
-                Text(sizeLine)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 10)
-            }
-            if let meta, hasExposure(meta) {
-                Divider()
-                HStack {
-                    exposureCell(meta.iso.map { "ISO \($0)" })
-                    exposureCell(focalText(meta))
-                    exposureCell(meta.exposureBiasEV.map { "\(trimNumber($0)) ev" })
-                    exposureCell(meta.aperture.map { "ƒ\(trimNumber($0))" })
-                    exposureCell(shutterText(meta))
+            Divider()
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 10)], alignment: .leading, spacing: 15) {
+                if let w = meta?.pixelWidth, let h = meta?.pixelHeight, w > 0, h > 0 {
+                    metric("Resolusi", "\(w) × \(h)")
                 }
-                .padding(.top, 10)
+                if let mp = meta?.megapixels, liveItem.kind == .photo {
+                    metric("Megapiksel", "\(trimNumber(mp)) MP")
+                }
+                if liveItem.fileSize > 0 { metric("Ukuran total", formatBytes(liveItem.fileSize)) }
+                if let iso = meta?.iso { metric("ISO", "\(iso)") }
+                if let f = meta?.aperture { metric("Bukaan", "ƒ/\(trimNumber(f, digits: 2))") }
+                if let meta, let shutter = shutterText(meta) { metric("Rana", shutter) }
+                if let mm = meta?.focalLengthMM { metric("Fokus lensa", "\(trimNumber(mm, digits: 2)) mm") }
+                if let mm = meta?.focalLength35MM { metric("Ekuiv. 35 mm", "\(trimNumber(mm)) mm") }
+                if let ev = meta?.exposureBiasEV { metric("Kompensasi", "\(trimNumber(ev, digits: 2)) EV") }
+                if let flash = meta?.flashFired { metric("Lampu kilat", flash ? "Aktif" : "Mati") }
+                if let fps = meta?.frameRate { metric("Laju bingkai", "\(trimNumber(fps, digits: 2)) fps") }
+                if let codec = meta?.codecName { metric("Kodek", codec) }
+                if let duration = liveItem.duration ?? meta?.durationSeconds, duration.isFinite, duration >= 0 {
+                    metric("Durasi", formatDuration(duration))
+                }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
     }
 
-    private func exposureCell(_ text: String?) -> some View {
-        Text(text ?? "·")
-            .font(.subheadline)
-            .foregroundStyle(text == nil ? .tertiary : .secondary)
-            .frame(maxWidth: .infinity)
-    }
-
-    private func hasExposure(_ meta: MediaMetadata) -> Bool {
-        meta.iso != nil || meta.focalLengthMM != nil || meta.focalLength35MM != nil
-            || meta.exposureBiasEV != nil || meta.aperture != nil || meta.shutterSeconds != nil
-    }
-
-    private func lensLine(_ meta: MediaMetadata?) -> String? {
-        guard let meta else { return nil }
-        var parts: [String] = []
-        if let lens = meta.lensModel, !lens.isEmpty {
-            parts.append(lens)
-        }
-        let focal = meta.focalLength35MM ?? meta.focalLengthMM
-        if let focal, meta.lensModel == nil {
-            var text = "\(trimNumber(focal)) mm"
-            if let aperture = meta.aperture {
-                text += " ƒ\(trimNumber(aperture))"
-            }
-            parts.append(text)
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private func sizeLine(_ meta: MediaMetadata?) -> String? {
-        var parts: [String] = []
-        if let meta, let mp = meta.megapixels {
-            parts.append("\(trimNumber((mp * 10).rounded() / 10)) MP")
-        }
-        if let meta, let w = meta.pixelWidth, let h = meta.pixelHeight {
-            parts.append("\(w) × \(h)")
-        }
-        if let meta, let fps = meta.frameRate {
-            parts.append("\(trimNumber(fps.rounded())) fps")
-        }
-        if let duration = liveItem.duration ?? meta?.durationSeconds, liveItem.kind == .video {
-            parts.append(formatDuration(duration))
-        }
-        parts.append(formatBytes(liveItem.fileSize))
-        return parts.joined(separator: " · ")
-    }
-
-    private func focalText(_ meta: MediaMetadata) -> String? {
-        guard let focal = meta.focalLength35MM ?? meta.focalLengthMM else { return nil }
-        return "\(trimNumber(focal.rounded())) mm"
-    }
 
     private func shutterText(_ meta: MediaMetadata) -> String? {
         guard let seconds = meta.shutterSeconds, seconds > 0 else { return nil }
-        if seconds >= 1 {
+        if seconds > 0.5 {
             return "\(trimNumber(seconds)) dtk"
         }
-        return "1/\(Int((1 / seconds).rounded())) dtk"
+        return "1/\(trimNumber((1 / seconds).rounded())) dtk"
     }
 
-    private func trimNumber(_ value: Double) -> String {
+    private func trimNumber(_ value: Double, digits: Int = 1) -> String {
         let formatter = NumberFormatter()
         formatter.locale = idLocale
         formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = 1
+        formatter.maximumFractionDigits = digits
         return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
@@ -2034,9 +1984,9 @@ struct ViewerPage: View {
                     center: coordinate,
                     span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
                 ))) {
-                    Marker(placeName ?? "Lokasi", coordinate: coordinate)
+                    Marker("Lokasi", coordinate: coordinate).annotationTitles(.hidden)
                 }
-                .frame(height: 180)
+                .frame(height: 148)
                 .allowsHitTesting(false)
                 if let placeName {
                     Text(placeName)
@@ -2045,7 +1995,7 @@ struct ViewerPage: View {
                         .padding(.top, 12)
                 }
                 HStack {
-                    Text("Ketuk peta untuk layar penuh")
+                    Label("Buka peta", systemImage: "map")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -2065,25 +2015,41 @@ struct ViewerPage: View {
     }
 
     private var backupCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            LabeledContent("Status cadangan", value: liveItem.status.label)
-            if liveItem.isLivePhoto {
-                LabeledContent("Jenis", value: "Live Photo")
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Telegram", systemImage: "paperplane.fill").font(.headline)
+                Spacer()
+                if liveItem.status == .done {
+                    Label("Dicadangkan", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green).font(.subheadline.weight(.medium))
+                } else { Text(liveItem.status.label).foregroundStyle(.secondary) }
             }
-            LabeledContent("Sumber", value: liveItem.source == "auto" ? "Upload otomatis" : "Upload manual")
-            LabeledContent("Kategori", value: liveItem.category)
-            if liveItem.partCount > 1 {
-                LabeledContent("Potongan di Telegram", value: "\(liveItem.partCount) bagian per 19 MB")
+            if let pair = liveItem.livePhoto {
+                Divider()
+                LabeledContent("Foto utama", value: formatBytes(liveItem.primaryFileSize))
+                LabeledContent("Video pasangan", value: formatBytes(pair.fileSize))
             }
-            if let error = liveItem.errorMessage {
-                LabeledContent("Catatan", value: error)
+            DisclosureGroup("Detail cadangan") {
+                VStack(spacing: 10) {
+                    LabeledContent("Ditambahkan", value: liveItem.addedAt.formatted(.dateTime.day().month().year().hour().minute().locale(idLocale)))
+                    LabeledContent("Sumber", value: liveItem.source == "auto" ? "Otomatis" : liveItem.source == "file" ? "File" : "Manual")
+                    LabeledContent("Jenis", value: liveItem.isLivePhoto ? "Live Photo" : liveItem.kind.label)
+                    if liveItem.partCount > 0 {
+                        LabeledContent("Bagian di Telegram", value: "\(liveItem.partCount)")
+                    }
+                    if let error = liveItem.errorMessage { Text(error).foregroundStyle(.red) }
+                    if liveItem.likelyTooOldToDelete {
+                        Text("Bot mungkin tidak bisa menghapus pesan Telegram yang berusia lebih dari 48 jam.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.top, 10)
             }
         }
-        .font(.subheadline)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .font(.subheadline).padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
     }
+
     private func stopPhotoRequests() {
         photoGeneration = UUID()
         for id in requestedPhotoIDs { PHImageManager.default().cancelImageRequest(id) }

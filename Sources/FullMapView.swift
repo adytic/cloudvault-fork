@@ -78,6 +78,7 @@ struct FullMapView: View {
         MapReader { proxy in
             mapContent(proxy)
         }
+        .overlay { PrivacyCurtain() }
     }
 
     private func mapContent(_ proxy: MapProxy) -> some View {
