@@ -9,6 +9,8 @@ import Combine
 @MainActor
 final class Store: ObservableObject {
     static let shared = Store()
+    let indexBackup = IndexBackup()
+    private var foldersLoadFailed = false
 
     @Published var items: [VaultItem] = [] {
         didSet { refreshStats() }
@@ -404,19 +406,30 @@ final class Store: ObservableObject {
     func saveIndex() {
         guard !indexLoadFailed else { return }
         guard let data = try? JSONEncoder().encode(items) else { return }
-        try? data.write(to: LocalFiles.indexURL, options: [.atomic, .completeFileProtection])
+        do {
+            try data.write(to: LocalFiles.indexURL, options: [.atomic, .completeFileProtection])
+        } catch {
+            statusMessage = "Gagal menyimpan indeks lokal. Periksa ruang perangkat."
+        }
+        indexBackup.changed(self)
     }
 
     private func loadFolders() {
         let url = LocalFiles.foldersURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
         guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([VaultFolder].self, from: data) else { return }
+              let decoded = try? JSONDecoder().decode([VaultFolder].self, from: data) else {
+            foldersLoadFailed = true
+            return
+        }
         folders = decoded
         LocalFiles.protect(url)
         writeFolderSnapshot()
     }
 
     func saveFolders() {
+        guard !foldersLoadFailed else { return }
+        indexBackup.changed(self)
         guard let data = try? JSONEncoder().encode(folders) else { return }
         try? data.write(to: LocalFiles.foldersURL, options: [.atomic, .completeFileProtection])
         writeFolderSnapshot()
@@ -520,6 +533,41 @@ final class Store: ObservableObject {
         var folders: [VaultFolder]
     }
 
+    func snapshotForBackup() throws -> IndexExport {
+        guard !indexLoadFailed, !foldersLoadFailed else {
+            throw VaultError.message("Indeks lokal tidak terbaca. Pencadangan ditunda.")
+        }
+        var ready = items.filter { $0.status == .done }
+        for i in ready.indices {
+            ready[i].thumbnailName = nil
+            ready[i].downloadedName = nil
+            ready[i].livePhoto?.downloadedName = nil
+            ready[i].errorMessage = nil
+        }
+        return IndexExport(channelTitle: channelTitle, items: ready, folders: folders)
+    }
+
+    func restoreEmptyIndex(_ payload: IndexExport) throws {
+        guard items.isEmpty, folders.isEmpty, !indexLoadFailed, !foldersLoadFailed,
+              activeItemTasks.isEmpty, downloadTasks.isEmpty, !isProcessing else {
+            throw VaultError.message("Pemulihan memerlukan indeks kosong dan transfer berhenti.")
+        }
+        let encoder = JSONEncoder()
+        let itemData = try encoder.encode(payload.items)
+        let folderData = try encoder.encode(payload.folders)
+        let options: Data.WritingOptions = [.atomic, .completeFileProtection]
+        try folderData.write(to: LocalFiles.foldersURL, options: options)
+        do {
+            try itemData.write(to: LocalFiles.indexURL, options: options)
+        } catch {
+            try? Data("[]".utf8).write(to: LocalFiles.foldersURL, options: options)
+            throw error
+        }
+        folders = payload.folders
+        items = payload.items
+        writeFolderSnapshot()
+    }
+
     func exportIndexURL() throws -> URL {
         // Ekspor sengaja tanpa token bot dan tanpa channel ID.
         let payload = IndexExport(channelTitle: channelTitle.isEmpty ? nil : channelTitle,
@@ -583,6 +631,7 @@ final class Store: ObservableObject {
             }
         }
         indexLoadFailed = false
+        foldersLoadFailed = false
         saveIndex()
         saveFolders()
         statusMessage = merge ? "Indeks digabung. Total \(items.count) item."
@@ -607,7 +656,10 @@ final class Store: ObservableObject {
                 guard let self else { return }
                 self.isOnline = path.status == .satisfied
                 self.isOnWifi = path.usesInterfaceType(.wifi)
-                if self.isOnline { self.processQueue() }
+                if self.isOnline {
+                    self.processQueue()
+                    self.indexBackup.resume(self)
+                }
             }
         }
         monitor.start(queue: DispatchQueue(label: "cloudvaultfork.network"))
@@ -655,6 +707,8 @@ final class Store: ObservableObject {
     }
 
     func disconnect() {
+        indexBackup.stop()
+        foldersLoadFailed = false
         uploadPaused = false
         defaults.removeObject(forKey: "uploadPaused")
         individuallyPausedIds = []

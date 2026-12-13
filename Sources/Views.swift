@@ -689,6 +689,8 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                IndexBackupSection(backup: store.indexBackup)
+
                 Section("Keamanan") {
                     Toggle("Kunci app dengan Face ID atau kode sandi", isOn: Binding(
                         get: { store.appLockEnabled },

@@ -1,5 +1,7 @@
 # CloudVault Fork
 
+[Panduan cadangan indeks terenkripsi iOS, pemulihan dan build IPA](IOS_BACKUP.md)
+
 Reimplementasi bersih dari perilaku CloudVault yang teramati lewat reverse
 engineering IPA-nya, ditambah dua fitur baru: upload otomatis dari galeri dan
 gallery seperti Apple Photos, chunking file besar, dan metadata lengkap ala panel info Apple Photos. Bukan salinan kode atau aset app asli; ikon
