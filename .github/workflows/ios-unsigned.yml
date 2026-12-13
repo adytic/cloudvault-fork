@@ -2,7 +2,7 @@ name: iOS unsigned IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10]
+    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10, ios/optional-key-1.8.11]
     tags: ['ios-v*']
     paths:
       - 'Sources/**'
@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check encrypted backup format
+      - name: Check automatic and manual backup keys
         run: |
           swiftc Sources/IndexCipher.swift Tests/IndexCipherTests.swift -o "$RUNNER_TEMP/check-index"
           "$RUNNER_TEMP/check-index"

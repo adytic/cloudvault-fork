@@ -28,7 +28,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
-	<string>CloudVault Fork memakai Face ID untuk membuka kunci app.</string>
+	<string>CloudVault Fork memakai Face ID untuk membuka aplikasi dan memverifikasi penyalinan kunci pemulihan.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>CloudVault Fork menyimpan foto dan video yang kamu unduh kembali ke galeri.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

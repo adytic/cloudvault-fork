@@ -597,3 +597,10 @@ Belum dipasang, butuh keputusan atau pertimbangan lebih lanjut:
 - Di iOS 26, judul Perpustakaan dan Koleksi memakai tepi gulir lembut. Versi sebelumnya memakai material bergradasi. Di iOS 18 ke atas, gulir Perpustakaan untuk melihat rentang tanggal foto yang tampak.
 - Animasi zoom dari sel foto, umpan balik pilihan, perpindahan album dengan tombol kembali dan pengelompokan pin peta yang saling menutupi. Opsi Kurangi Gerakan menonaktifkan animasi tambahan.
 - Pengujian navigasi berjalan di simulator iPhone dengan data contoh dalam memori, tanpa token Telegram. Data contoh hanya dikompilasi untuk simulator Debug.
+
+## iOS 1.8.11 (26)
+
+Kunci pemulihan terpisah kini opsional untuk cadangan indeks baru. Mode otomatis
+memerlukan token bot utama dan channel yang sama. Simpan salinan kunci sebelum
+mengganti token. Cadangan manual dan versi lama tetap memerlukan kunci asli.
+Lihat [panduan pemulihan](IOS_BACKUP.md) untuk beralih mode.

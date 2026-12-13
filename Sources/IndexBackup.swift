@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import CryptoKit
+import LocalAuthentication
 import UniformTypeIdentifiers
 
 struct BackupArchive: Codable {
@@ -53,7 +54,7 @@ struct BackupArchive: Codable {
             let data = try IndexCipher.open(raw, using: secret)
             archive = try JSONDecoder().decode(Self.self, from: data)
         } catch {
-            throw VaultError.message("Kunci salah atau cadangan rusak.")
+            throw IndexCipher.Failure.invalidArchive
         }
         let p = archive.payload
         guard archive.version == 1, p.version == 1,
@@ -73,7 +74,11 @@ final class IndexBackup: ObservableObject {
     @Published private(set) var last: Date?
     @Published private(set) var message = ""
     private let prefs = UserDefaults.standard
-    private let account = "index-backup-v1"
+    @Published private(set) var mode: BackupKeyMode = .manual
+    private let modePreference = "indexBackupKeyMode"
+    private var account: String {
+        mode == .manual ? "index-backup-v1" : "index-backup-auto-v1"
+    }
     private var timer: Task<Void, Never>?
     private var session = UUID()
     private var revision = 0
@@ -83,6 +88,7 @@ final class IndexBackup: ObservableObject {
     private let stamp = "indexBackupDate"
 
     init() {
+        mode = .existing(prefs.string(forKey: modePreference))
         enabled = prefs.string(forKey: binding) != nil
         last = prefs.object(forKey: stamp) as? Date
     }
@@ -95,21 +101,78 @@ final class IndexBackup: ObservableObject {
         busy = false
         last = nil
         message = ""
-        for key in [pending, binding, history, stamp, "indexBackupOwner", "indexBackupHash"] { prefs.removeObject(forKey: key) }
+        for key in [pending, binding, history, stamp, modePreference, "indexBackupOwner", "indexBackupHash"] { prefs.removeObject(forKey: key) }
         KeychainStore.deleteToken(accountName: account)
     }
 
-    func enable(_ key: String, store: Store) {
-        guard !enabled, !busy, store.isConnected else { return }
-        KeychainStore.saveToken(key, accountName: account)
-        guard KeychainStore.loadToken(accountName: account) == key else {
-            message = "Kunci gagal disimpan di Keychain."
+    func enable(mode requested: BackupKeyMode, key: String?, store: Store) {
+        guard !enabled, !busy, store.isConnected, store.token != nil else {
+            message = "Hubungkan bot utama terlebih dahulu."
             return
         }
+        mode = requested
+        if requested == .manual {
+            guard let key, (try? IndexCipher.key(key)) != nil else {
+                message = "Periksa kunci pemulihan."
+                return
+            }
+            KeychainStore.saveToken(key, accountName: account)
+            guard KeychainStore.loadToken(accountName: account) == key else {
+                message = "Kunci gagal disimpan di Keychain."
+                return
+            }
+        }
+        prefs.set(mode.rawValue, forKey: modePreference)
         prefs.set(store.channelId, forKey: binding)
         enabled = true
         changed(store)
         now(store)
+    }
+
+    private func keyForUpload(token: String, channel: Int64, bot: Int64) throws -> String {
+        let stored = KeychainStore.loadToken(accountName: account)
+        if mode == .manual && stored == nil {
+            throw VaultError.message("Kunci terpisah tidak tersedia. Gunakan salinan kunci asli.")
+        }
+        let key = try mode.resolve(manual: stored, token: token, channel: channel, bot: bot)
+        if mode == .automatic {
+            // Preserve a local copy for authenticated export before token rotation.
+            if let stored, stored != key {
+                throw VaultError.message("Token berubah. Salin kunci lama sebelum mengaktifkan ulang cadangan.")
+            }
+            if stored == nil {
+                KeychainStore.saveToken(key, accountName: account)
+                guard KeychainStore.loadToken(accountName: account) == key else {
+                    throw VaultError.message("Gagal menyimpan kunci di Keychain.")
+                }
+            }
+        }
+        return key
+    }
+
+    static func copyLocally(_ key: String) {
+        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: key]],
+            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+    }
+
+    func copyRecoveryKey() async {
+        let current = session
+        guard enabled else { return }
+        do {
+            let approved = try await LAContext().evaluatePolicy(
+                .deviceOwnerAuthentication,
+                localizedReason: "Salin kunci pemulihan CloudVault ke papan klip selama dua menit.")
+            guard approved, session == current, enabled else { return }
+            guard let key = KeychainStore.loadToken(accountName: account),
+                  (try? IndexCipher.key(key)) != nil else {
+                message = "Kunci belum tersedia. Tunggu hingga cadangan pertama berhasil."
+                return
+            }
+            Self.copyLocally(key)
+            message = "Kunci disalin selama 2 menit. Simpan terpisah dari Telegram."
+        } catch {
+            if session == current { message = "Kunci tidak disalin. Verifikasi perangkat diperlukan." }
+        }
     }
 
     func changed(_ store: Store) {
@@ -140,10 +203,6 @@ final class IndexBackup: ObservableObject {
             message = "Menunggu jaringan yang diizinkan."
             return
         }
-        guard let key = KeychainStore.loadToken(accountName: account) else {
-            message = "Kunci tidak tersedia. Aktifkan ulang dengan kunci tersimpan."
-            return
-        }
         busy = true
         message = "Mencadangkan…"
         let current = session
@@ -164,6 +223,7 @@ final class IndexBackup: ObservableObject {
                     throw VaultError.message("Channel atau bot berubah. Nonaktifkan cadangan dan periksa akun.")
                 }
                 prefs.set(identity, forKey: "indexBackupOwner")
+                let key = try keyForUpload(token: api.token, channel: chat.id, bot: bot.id)
                 let generation = revision
                 let archive = BackupArchive(version: 1, channel: chat.id, bot: bot.id,
                                              payload: try store.snapshotForBackup())
@@ -198,16 +258,36 @@ final class IndexBackup: ObservableObject {
         }
     }
 
-    func restore(_ url: URL, key: String, store: Store) async {
-        guard !busy, !enabled, let api = store.api else { return }
+    func restore(_ url: URL, mode: BackupKeyMode, key: String?, store: Store) async {
+        guard !busy, !enabled else { return }
+        guard let api = store.api else {
+            message = "Hubungkan bot utama terlebih dahulu."
+            return
+        }
+        let channel = store.channelId
         busy = true
         let current = session
         defer { if current == session { busy = false } }
         do {
-            let archive = try await BackupArchive.read(url, secret: key)
-            let chat = try await api.getChat(chatId: store.channelId)
+            message = "Memeriksa cadangan…"
+            let chat = try await api.getChat(chatId: channel)
             let bot = try await api.getMe()
             guard session == current else { return }
+            let secret = try mode.resolve(manual: key, token: api.token, channel: chat.id, bot: bot.id)
+            let archive: BackupArchive
+            do {
+                archive = try await BackupArchive.read(url, secret: secret)
+            } catch IndexCipher.Failure.invalidArchive {
+                guard session == current else { return }
+                message = mode == .automatic
+                    ? "Tidak dapat membuka cadangan. Periksa channel dan token bot utama. Untuk cadangan lama atau token yang sudah diganti, gunakan kunci terpisah yang disimpan."
+                    : "Kunci salah atau cadangan rusak."
+                return
+            }
+            guard session == current else { return }
+            guard store.token == api.token, store.channelId == channel else {
+                throw VaultError.message("Koneksi berubah. Pilih ulang berkas cadangan.")
+            }
             guard chat.id == archive.channel, bot.id == archive.bot else {
                 throw VaultError.message("Hubungkan channel dan bot utama yang sama.")
             }
@@ -222,11 +302,22 @@ final class IndexBackup: ObservableObject {
 struct IndexBackupSection: View {
     @EnvironmentObject var store: Store
     @ObservedObject var backup: IndexBackup
+    @State private var separateKey = false
     @State private var secret = ""
     @State private var confirmed = false
     @State private var pick = false
     @State private var stop = false
+    @State private var importError: String?
 
+    private var mode: BackupKeyMode { separateKey ? .manual : .automatic }
+    private var key: String? {
+        separateKey ? secret.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    }
+    private var ready: Bool {
+        guard separateKey else { return true }
+        guard let key else { return false }
+        return (try? IndexCipher.key(key)) != nil
+    }
 
     var body: some View {
         Section("Cadangan indeks terenkripsi") {
@@ -234,47 +325,89 @@ struct IndexBackupSection: View {
                 LabeledContent("Terakhir", value: date.formatted())
             }
             if backup.enabled {
-                Button("Cadangkan sekarang") { backup.now(store) }
-                    .disabled(backup.busy)
-                Button("Nonaktifkan cadangan", role: .destructive) { stop = true }
-                    .confirmationDialog("Hapus kunci dari perangkat ini? Cadangan Telegram tetap ada.", isPresented: $stop) {
-                        Button("Nonaktifkan", role: .destructive) { backup.stop() }
-                    }
+                enabledControls
             } else {
-                Button("Buat kunci pemulihan baru") {
-                    secret = IndexCipher.generate()
-                    confirmed = false
-                    UIPasteboard.general.setItems([["public.utf8-plain-text": secret]],
-                        options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
-                }
-                Text("Kunci baru otomatis disalin selama 2 menit. Simpan di pengelola kata sandi terpisah. Untuk memulihkan, tempel kunci lama.")
-                SecureField("Kunci pemulihan", text: $secret)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .onChange(of: secret) { _, _ in confirmed = false }
-                Toggle("Saya sudah menyimpan kunci", isOn: $confirmed)
-                Button("Aktifkan cadangan otomatis") {
-                    backup.enable(secret, store: store)
-                    secret = ""
-                }
-                .disabled(!confirmed || !validKey || backup.busy)
-                Button("Pulihkan dari berkas .cvbackup") { pick = true }
-                    .disabled(!validKey || backup.busy || !store.items.isEmpty || !store.folders.isEmpty)
-                    .fileImporter(isPresented: $pick, allowedContentTypes: [.data]) { result in
-                        guard case let .success(url) = result else { return }
-                        let key = secret
-                        secret = ""
-                        Task { await backup.restore(url, key: key, store: store) }
-                    }
-                Text("Pemulihan perlu indeks kosong, bot utama dan channel yang sama. Cari #CloudVaultIndex di Telegram dan simpan berkas ke File.")
+                setupControls.disabled(backup.busy)
             }
+            if backup.busy { ProgressView() }
             if !backup.message.isEmpty { Text(backup.message).font(.footnote) }
-            Text("Hanya unggahan selesai dan folder. Simpan 7 versi per aktivasi jika Telegram mengizinkan penghapusan. Mengikuti pengaturan Wi-Fi.")
+            Text("Hanya unggahan selesai dan folder. Menyimpan hingga 7 versi per aktivasi jika Telegram mengizinkan penghapusan. Mengikuti pengaturan Wi-Fi.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
-        .onDisappear { secret = "" }
-
+        .onDisappear { if !pick { secret = ""; confirmed = false } }
     }
 
-    private var validKey: Bool { (try? IndexCipher.key(secret)) != nil }
+    @ViewBuilder private var enabledControls: some View {
+        LabeledContent("Pemulihan", value: backup.mode == .automatic ? "Otomatis" : "Kunci terpisah")
+        Button("Cadangkan sekarang") { backup.now(store) }.disabled(backup.busy)
+        Button("Salin kunci pemulihan") {
+            Task { await backup.copyRecoveryKey() }
+        }
+        .disabled(backup.busy)
+        Text(backup.mode == .automatic
+             ? "Sebelum mengganti token bot utama, simpan salinan kunci untuk membuka versi lama."
+             : "Kunci asli diperlukan untuk membuka versi ini di perangkat lain.")
+            .font(.footnote).foregroundStyle(.secondary)
+        Button("Nonaktifkan cadangan", role: .destructive) { stop = true }
+            .disabled(backup.busy)
+            .confirmationDialog("Hapus kunci lokal dan nonaktifkan cadangan?", isPresented: $stop, titleVisibility: .visible) {
+                Button("Nonaktifkan", role: .destructive) { backup.stop() }
+                Button("Batal", role: .cancel) {}
+            } message: {
+                Text("Berkas Telegram tetap ada. Simpan kunci sebelum beralih mode. Cadangan lama tetap memakai metode semula.")
+            }
+    }
+
+    @ViewBuilder private var setupControls: some View {
+        Toggle("Gunakan kunci terpisah", isOn: $separateKey)
+            .accessibilityIdentifier("backup.separate")
+            .onChange(of: separateKey) { _, _ in
+                secret = ""
+                confirmed = false
+                importError = nil
+            }
+        if separateKey {
+            SecureField("Kunci pemulihan", text: $secret)
+                .accessibilityIdentifier("backup.key")
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onChange(of: secret) { _, _ in confirmed = false }
+            Button("Buat dan salin kunci baru") {
+                secret = IndexCipher.generate()
+                confirmed = false
+                IndexBackup.copyLocally(secret)
+            }
+            Text("Untuk memulihkan cadangan lama, tempel kunci asli. Kunci baru disalin selama 2 menit. Simpan di pengelola kata sandi.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Toggle("Saya sudah menyimpan kunci", isOn: $confirmed)
+        } else {
+            Text("Tanpa kunci manual. Gunakan token bot utama dan channel yang sama untuk memulihkan. Siapa pun yang memiliki token, berkas dan identitas channel dapat membaca indeks. Untuk perlindungan tambahan, gunakan kunci terpisah.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        Button("Aktifkan cadangan otomatis") {
+            backup.enable(mode: mode, key: key, store: store)
+            if backup.enabled { secret = ""; confirmed = false; separateKey = false }
+        }
+        .accessibilityIdentifier("backup.enable")
+        .disabled(!ready || (separateKey && !confirmed))
+        Button("Pulihkan dari berkas .cvbackup") { pick = true }
+            .accessibilityIdentifier("backup.restore")
+            .disabled(!ready || !store.items.isEmpty || !store.folders.isEmpty)
+            .fileImporter(isPresented: $pick, allowedContentTypes: [.data]) { result in
+                switch result {
+                case .success(let url):
+                    importError = nil
+                    let choice = mode
+                    let entered = key
+                    secret = ""
+                    confirmed = false
+                    Task { await backup.restore(url, mode: choice, key: entered, store: store) }
+                case .failure:
+                    importError = "Berkas tidak dapat dibuka."
+                }
+            }
+        if let importError { Text(importError).font(.footnote) }
+        Text("Pulihkan sebelum mengaktifkan cadangan, saat indeks dan folder kosong. Cari #CloudVaultIndex di Telegram dan simpan berkas ke File. Untuk versi 1.8.10 dan sebelumnya, aktifkan kunci terpisah.")
+            .font(.footnote).foregroundStyle(.secondary)
+    }
 }

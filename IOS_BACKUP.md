@@ -1,12 +1,33 @@
 # Cadangan indeks iOS dan IPA unsigned
 
-## Pencadangan
+## Pilih metode pemulihan
 
-Di Pengaturan → Cadangan indeks terenkripsi, buat kunci, segera tempel dan simpan
-di pengelola kata sandi di luar iPhone, lalu centang konfirmasi dan aktifkan.
-Kunci acak 256 bit disalin ke papan klip lokal selama dua menit dan, saat
-diaktifkan, disimpan di Keychain perangkat. Kehilangan kunci membuat cadangan
-tidak dapat dibuka. Jangan kirim kunci ke channel atau GitHub.
+Buka Pengaturan → Cadangan indeks terenkripsi. Cadangan baru selalu memakai
+AES-GCM. Pilihan ini berlaku untuk indeks, bukan isi foto atau video di Telegram.
+
+- **Otomatis** (bawaan untuk aktivasi baru). Biarkan **Gunakan kunci terpisah**
+  mati dan ketuk **Aktifkan cadangan otomatis**. Kunci diturunkan dari token
+  bot utama, ID numerik bot dan ID numerik channel dengan HKDF-SHA256. Gunakan
+  token yang sama saat pindah perangkat. Pemegang token yang mengetahui ID
+  channel dan memiliki berkas juga dapat membukanya. Jangan bagikan token.
+- **Kunci terpisah**. Nyalakan opsi tersebut, buat dan salin kunci acak 256 bit,
+  simpan di pengelola kata sandi, lalu centang konfirmasi. Token saja tidak
+  dapat membuka indeks ini. Tidak ada cara memulihkan cadangan manual jika
+  kunci aslinya hilang dan salinan di perangkat tidak tersedia.
+
+Pengguna lama tetap memakai metode sebelumnya. Untuk berganti metode, gunakan
+**Salin kunci pemulihan** saat backup masih aktif, simpan salinannya, nonaktifkan
+backup dan aktifkan ulang dengan pilihan baru. Pastikan tanggal cadangan baru
+sudah muncul. Berkas lama tidak diubah atau dienkripsi ulang.
+
+### Sebelum mengganti token atau melepas perangkat
+
+Setelah pencadangan pertama, ketuk **Salin kunci pemulihan**. Verifikasi diri
+dengan Face ID, Touch ID atau kode sandi. Kunci disalin ke papan klip perangkat
+selama dua menit. Simpan di luar Telegram. Jika token diganti, gunakan salinan
+kunci untuk cadangan otomatis lama dan token baru dari bot utama yang sama untuk
+menyambung. Jangan mengandalkan Keychain lokal setelah instalasi ulang.
+
 
 Bot utama mengirim dokumen AES-GCM dengan tag #CloudVaultIndex ke channel
 yang terhubung. Saat aplikasi berjalan, perubahan indeks atau folder diperiksa
@@ -28,18 +49,21 @@ fitur atau memutus koneksi menghapus kunci lokal dan riwayat rotasi.
    tanggal dan simpan .cvbackup ke File. Unduh melalui aplikasi Telegram.
 2. Hubungkan bot utama dan channel yang sama. Tambahkan kembali bot tambahan
    pemilik potongan. Jangan aktifkan unggah otomatis dahulu.
-3. Saat indeks dan folder masih kosong dan pencadangan belum aktif, tempel
-   kunci lama di Pengaturan → Cadangan indeks terenkripsi. Ketuk Pulihkan
-   dan pilih berkas. Kunci, isi, ID channel dan ID bot utama akan diperiksa.
-4. Periksa jumlah item dan unduh contoh foto, video, serta Live Photo.
-   Aktifkan ulang pencadangan dengan kunci yang disimpan. Jika memakai kunci
-   baru, simpan juga kunci lama untuk membuka versi sebelumnya.
+3. Saat indeks dan folder kosong dan pencadangan belum aktif, buka Pengaturan →
+   Cadangan indeks terenkripsi. Untuk cadangan otomatis dengan token yang sama,
+   biarkan **Gunakan kunci terpisah** mati. Untuk cadangan versi 1.8.10 atau
+   sebelumnya, cadangan manual, atau token yang sudah diganti, nyalakan opsi
+   dan tempel kunci asli yang disimpan. Tidak perlu membuat kunci baru.
+4. Ketuk **Pulihkan dari berkas .cvbackup** dan pilih berkas. CloudVault
+   memeriksa isi, ID channel dan ID bot utama sebelum menulis indeks.
+5. Periksa jumlah item dan coba unduh contoh foto, video, serta Live Photo.
+   Setelah selesai, aktifkan kembali pencadangan bila diperlukan.
 
 ## GitHub Actions
 
 Workflow iOS unsigned IPA membangun aplikasi dan Share Extension dengan
 XcodeGen pada macOS. Tidak perlu sertifikat atau token Telegram. Push perubahan
-iOS di main atau ios/index-backup-ipa menghasilkan artefak. Setelah workflow
+iOS di cabang yang terdaftar pada workflow menghasilkan artefak. Setelah workflow
 ada di cabang utama, pilih Actions → iOS unsigned IPA → Run workflow untuk
 build manual. Ekstrak artefak untuk mendapatkan IPA dan SHA256SUMS.txt.
 

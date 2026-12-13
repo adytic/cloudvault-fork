@@ -41,6 +41,20 @@ final class NavigationUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Transfer"].waitForExistence(timeout: 5))
         app.buttons["Pengaturan"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Pengaturan"].waitForExistence(timeout: 5))
+        let toggle = app.switches["backup.separate"].firstMatch
+        let enable = app.buttons["backup.enable"].firstMatch
+        for _ in 0..<6 {
+            if toggle.exists && enable.exists && toggle.isHittable && enable.isHittable { break }
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(enable.isEnabled)
+        XCTAssertFalse(app.secureTextFields["backup.key"].exists)
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(app.secureTextFields["backup.key"].waitForExistence(timeout: 5))
+        XCTAssertFalse(enable.isEnabled)
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertTrue(enable.isEnabled)
         library.tap()
         XCTAssertTrue(app.staticTexts["Perpustakaan"].waitForExistence(timeout: 5))
     }
