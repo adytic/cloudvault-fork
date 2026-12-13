@@ -48,6 +48,12 @@ final class NavigationUITests: XCTestCase {
             app.swipeUp(velocity: .slow)
         }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        // The switch can be partially visible beneath the translucent navigation bar.
+        if toggle.frame.midY < app.navigationBars["Pengaturan"].frame.maxY + 70 {
+            let point = app.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.42))
+            point.press(forDuration: 0.1, thenDragTo: point.withOffset(CGVector(dx: 0, dy: 160)),
+                        withVelocity: .slow, thenHoldForDuration: 0.4)
+        }
         XCTAssertTrue(enable.isEnabled)
         XCTAssertFalse(app.secureTextFields["backup.key"].exists)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()

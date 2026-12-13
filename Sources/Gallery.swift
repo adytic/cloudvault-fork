@@ -1915,6 +1915,10 @@ struct ViewerPage: View {
                 Text(meta?.deviceName ?? liveItem.kind.label)
                     .font(.headline)
                 Spacer(minLength: 0)
+                if let flash = meta?.flashFired {
+                    Image(systemName: flash ? "bolt.fill" : "bolt.slash")
+                        .font(.caption).accessibilityLabel(flash ? "Lampu kilat aktif" : "Lampu kilat mati")
+                }
                 if !format.isEmpty {
                     Text(format).font(.caption.bold())
                         .padding(.horizontal, 9).padding(.vertical, 5)
@@ -1930,7 +1934,7 @@ struct ViewerPage: View {
                     metric("Resolusi", "\(w) × \(h)")
                 }
                 if let mp = meta?.megapixels, liveItem.kind == .photo {
-                    metric("Megapiksel", "\(trimNumber(mp)) MP")
+                    metric("Megapiksel", mp < 0.01 ? "< 0,01 MP" : "\(trimNumber(mp, digits: mp < 1 ? 2 : 1)) MP")
                 }
                 if liveItem.fileSize > 0 { metric("Ukuran total", formatBytes(liveItem.fileSize)) }
                 if let iso = meta?.iso { metric("ISO", "\(iso)") }
@@ -1939,7 +1943,6 @@ struct ViewerPage: View {
                 if let mm = meta?.focalLengthMM { metric("Fokus lensa", "\(trimNumber(mm, digits: 2)) mm") }
                 if let mm = meta?.focalLength35MM { metric("Ekuiv. 35 mm", "\(trimNumber(mm)) mm") }
                 if let ev = meta?.exposureBiasEV { metric("Kompensasi", "\(trimNumber(ev, digits: 2)) EV") }
-                if let flash = meta?.flashFired { metric("Lampu kilat", flash ? "Aktif" : "Mati") }
                 if let fps = meta?.frameRate { metric("Laju bingkai", "\(trimNumber(fps, digits: 2)) fps") }
                 if let codec = meta?.codecName { metric("Kodek", codec) }
                 if let duration = liveItem.duration ?? meta?.durationSeconds, duration.isFinite, duration >= 0 {
