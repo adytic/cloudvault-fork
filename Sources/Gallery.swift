@@ -223,14 +223,55 @@ final class VideoPlaybackMonitor: ObservableObject {
     private var timeObserver: Any?
     private weak var player: AVPlayer?
 
-    func attach(_ player: AVPlayer) {
+    @Published var buffering = false
+    @Published var failed = false
+    private(set) var stream: VideoStream?
+    private var status: NSKeyValueObservation?
+    private var control: NSKeyValueObservation?
+    private var failure: NSObjectProtocol?
+    private var resumeKey: String?
+
+    func attach(_ player: AVPlayer, stream: VideoStream? = nil, resumeID: UUID? = nil) {
         detach()
         self.player = player
+        self.stream = stream
+        progress = 0
+        duration = 0
+        isPlaying = false
+        buffering = false
+        failed = false
+        scrubbing = false
+        resumeKey = resumeID.map { "resume.video." + $0.uuidString }
+        control = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] observed, _ in
+            DispatchQueue.main.async { [weak self, weak observed] in
+                guard let self, let observed, self.player === observed else { return }
+                self.buffering = observed.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                self.isPlaying = observed.timeControlStatus != .paused
+            }
+        }
+        status = player.currentItem?.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            let state = item.status
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.player?.currentItem === item else { return }
+                if state == .failed { self.failed = self.stream != nil }
+                if state == .readyToPlay, let key = self.resumeKey {
+                    let start = UserDefaults.standard.double(forKey: key)
+                    if start >= 5, start < item.duration.seconds - 5 {
+                        self.player?.seek(to: CMTime(seconds: start, preferredTimescale: 600))
+                    }
+                }
+            }
+        }
+        failure = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: player.currentItem, queue: .main) { [weak self, weak player] _ in
+                guard let self, let player, self.player === player else { return }
+                self.failed = self.stream != nil
+            }
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
             queue: .main
         ) { [weak self, weak player] time in
-            guard let self, let player else { return }
+            guard let self, let player, self.player === player else { return }
             let total = player.currentItem?.duration.seconds ?? 0
             if total.isFinite, total > 0 {
                 duration = total
@@ -238,13 +279,31 @@ final class VideoPlaybackMonitor: ObservableObject {
                     progress = min(max(time.seconds / total, 0), 1)
                 }
             }
-            isPlaying = player.timeControlStatus == .playing
+
         }
     }
 
     deinit { detach() }
 
+    func savePosition() {
+        guard let key = resumeKey, let player, let item = player.currentItem,
+              item.status == .readyToPlay, item.duration.seconds.isFinite else { return }
+        let now = player.currentTime().seconds
+        guard now.isFinite, now > 0 else { return }
+        if now >= 5, now < item.duration.seconds - 5 {
+            UserDefaults.standard.set(now, forKey: key)
+        } else { UserDefaults.standard.removeObject(forKey: key) }
+    }
+
     func detach() {
+        savePosition()
+        resumeKey = nil
+        status = nil
+        control = nil
+        if let failure { NotificationCenter.default.removeObserver(failure) }
+        failure = nil
+        stream?.close()
+        stream = nil
         if let timeObserver, let player {
             player.removeTimeObserver(timeObserver)
         }
@@ -253,7 +312,7 @@ final class VideoPlaybackMonitor: ObservableObject {
     }
 
     func togglePlay(_ player: AVPlayer) {
-        if player.timeControlStatus == .playing {
+        if player.timeControlStatus != .paused {
             player.pause()
             isPlaying = false
         } else {
@@ -1137,6 +1196,12 @@ struct ViewerPage: View {
     @State private var shareURLs: [URL] = []
     @State private var livePhoto: PHLivePhoto?
     @State private var livePlayTrigger = 0
+    @AppStorage("stream.enabled") private var streaming = true
+    @AppStorage("stream.prefetch") private var prefetch = 2
+    @AppStorage("stream.cache") private var cacheMB = 250
+    @AppStorage("stream.resume") private var resume = true
+    @State private var streamError = false
+    @State private var visiblePage = false
     @StateObject private var videoMonitor = VideoPlaybackMonitor()
     @State private var isScrubbingVideo = false
 
@@ -1173,6 +1238,15 @@ struct ViewerPage: View {
                         .padding(.horizontal, 16)
                     Spacer()
                     if let player {
+                        if videoMonitor.stream != nil {
+                            Button {
+                                stopStream()
+                                Task { await playVideo() }
+                            } label: {
+                                Label("Unduh penuh (\(formatBytes(liveItem.fileSize)))", systemImage: "arrow.down.circle")
+                                    .font(.subheadline).padding(8).background(.thinMaterial, in: Capsule())
+                            }
+                        }
                         videoScrubberRow(player: player)
                             .padding(.horizontal, 20)
                             .padding(.top, 8)
@@ -1192,11 +1266,24 @@ struct ViewerPage: View {
         .task(id: item.id) { await loadInitial() }
         .onChange(of: currentId) { _, _ in
             if currentId != item.id {
-                player?.pause()
+                stopStream()
             }
             Task { await loadInitial() }
         }
-        .onDisappear { player?.pause() }
+        .onAppear { visiblePage = true }
+        .onDisappear { visiblePage = false; stopStream() }
+        .onChange(of: videoMonitor.failed) { _, failed in
+            if failed, currentId == item.id, videoMonitor.stream != nil {
+                stopStream()
+                streamError = true
+            }
+        }
+        .confirmationDialog("Streaming gagal. Coba lagi atau unduh video lengkap.",
+                            isPresented: $streamError, titleVisibility: .visible) {
+            Button("Coba lagi") { startStream() }
+            Button("Unduh dan putar (\(formatBytes(liveItem.fileSize)))") { Task { await playVideo() } }
+            Button("Batal", role: .cancel) {}
+        }
         .alert("Info", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
@@ -1231,6 +1318,13 @@ struct ViewerPage: View {
         if liveItem.kind == .video {
             if let player {
                 PlayerLayerView(player: player)
+                    .overlay {
+                        if videoMonitor.buffering {
+                            ProgressView("Memuat video…").tint(.white).foregroundStyle(.white)
+                                .padding(12).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 16))
+                                .offset(y: -100).allowsHitTesting(false)
+                        }
+                    }
             } else {
                 VStack(spacing: 16) {
                     ThumbnailView(item: liveItem, contentMode: .fit)
@@ -1243,6 +1337,13 @@ struct ViewerPage: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal)
                     } else {
+                        if streaming, ["mov", "mp4", "m4v"].contains((liveItem.fileName as NSString).pathExtension.lowercased()) {
+                            Button(action: startStream) {
+                                Label("Putar streaming", systemImage: "play.fill")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(isBusy || isDownloading || liveItem.status != .done)
+                        }
                         Button {
                             Task { await playVideo() }
                         } label: {
@@ -2012,7 +2113,7 @@ struct ViewerPage: View {
             if let url = store.downloadedURL(for: liveItem) {
                 let newPlayer = AVPlayer(url: url)
                 player = newPlayer
-                videoMonitor.attach(newPlayer)
+                videoMonitor.attach(newPlayer, resumeID: resume ? item.id : nil)
             }
             return
         }
@@ -2160,14 +2261,39 @@ struct ViewerPage: View {
         }
     }
 
+    private func stopStream() {
+        player?.pause()
+        if videoMonitor.stream != nil {
+            videoMonitor.detach()
+            player = nil
+        } else { videoMonitor.savePosition() }
+    }
+
+    private func startStream() {
+        guard currentId == item.id, player == nil else { return }
+        do {
+            let source = try store.videoSource(liveItem, prefetch: prefetch, cacheMB: cacheMB)
+            let media = AVPlayerItem(asset: source.asset)
+            media.preferredForwardBufferDuration = 8
+            let newPlayer = AVPlayer(playerItem: media)
+            videoMonitor.attach(newPlayer, stream: source, resumeID: resume ? item.id : nil)
+            player = newPlayer
+            controlsVisible = true
+            newPlayer.play()
+        } catch is VideoStreamError {
+            streamError = true
+        } catch { message = safeErrorText(error) }
+    }
+
     private func playVideo() async {
         isBusy = true
         defer { isBusy = false }
         do {
             let url = try await store.download(liveItem)
+            guard visiblePage, currentId == item.id else { return }
             let newPlayer = AVPlayer(url: url)
             player = newPlayer
-            videoMonitor.attach(newPlayer)
+            videoMonitor.attach(newPlayer, resumeID: resume ? item.id : nil)
             newPlayer.play()
         } catch {
             if !(error is CancellationError) {

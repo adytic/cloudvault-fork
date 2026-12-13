@@ -2,6 +2,21 @@
 
 [Panduan cadangan indeks terenkripsi iOS, pemulihan dan build IPA](IOS_BACKUP.md)
 
+### Streaming iOS 1.9.0
+
+Buka video MOV, MP4, atau M4V di Galeri dan pilih **Putar streaming**.
+Video yang sudah diunduh tetap diputar dari perangkat. Untuk unggahan lama,
+indeks harus memuat ukuran dan urutan bagian yang lengkap serta bot pemilik
+masih harus tersedia. Dokumen tunggal di atas batas unduh bot tetap tidak didukung.
+
+Di **Pengaturan → Pemutaran video**, atur pemuatan awal (0–2 bagian), cache
+sementara (80–250 MB), dan penyimpanan posisi putar lokal. Cache dilepas saat
+meninggalkan video. Pemutar meminta data sesuai posisi putar, tetapi tiap bagian
+Telegram diambil dari awal. Metadata di akhir video atau lompatan waktu bisa
+memicu unduhan beberapa bagian sekaligus. Tidak ada kompresi atau perubahan
+unggahan asli. Streaming memeriksa ukuran bagian. Pilih **Unduh dan putar**
+untuk menyimpan salinan dan memeriksa SHA-256 lengkap jika tersedia.
+
 Reimplementasi bersih dari perilaku CloudVault yang teramati lewat reverse
 engineering IPA-nya, ditambah dua fitur baru: upload otomatis dari galeri dan
 gallery seperti Apple Photos, chunking file besar, dan metadata lengkap ala panel info Apple Photos. Bukan salinan kode atau aset app asli; ikon

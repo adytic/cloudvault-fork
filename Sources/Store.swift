@@ -2252,6 +2252,43 @@ final class Store: ObservableObject {
     // nyata, cache potongan untuk melanjutkan, lalu fase menggabungkan
     // dan memverifikasi sha256. Semua pemanggil (viewer, file manager,
     // simpan, bagikan) menunggu tugas yang sama, tidak dobel.
+    private func documentParts(stored: [VaultPart]?, fileSize: Int64,
+                       fileId: String?, messageId: Int?,
+                       botId: String?, botUsername: String?)
+        throws -> [VaultPart] {
+        if let stored, !stored.isEmpty {
+            return stored.sorted { $0.index < $1.index }
+        }
+        guard fileSize <= maxDownloadBytes else {
+            throw VaultError.message("File lama ini \(formatBytes(fileSize)) tersimpan sebagai satu dokumen dan melebihi batas unduh Bot API 20 MB. Buka channel Telegram untuk mengambilnya langsung.")
+        }
+        guard let fileId else {
+            throw VaultError.message("File belum terupload, jadi belum bisa diunduh.")
+        }
+        return [VaultPart(index: 0, messageId: messageId ?? 0,
+                          telegramFileId: fileId, size: fileSize,
+                          botId: botId, botUsername: botUsername)]
+    }
+
+    func videoSource(_ item: VaultItem, prefetch: Int, cacheMB: Int) throws -> VideoStream {
+        guard item.kind == .video, item.status == .done else { throw VideoStreamError.unavailable }
+        let parts = try documentParts(stored: item.parts, fileSize: item.primaryFileSize,
+                                      fileId: item.telegramFileId, messageId: item.telegramMessageId,
+                                      botId: item.botId, botUsername: item.botUsername)
+        let layout = try VideoLayout(parts: parts.map { ($0.index, $0.size) }, total: item.primaryFileSize)
+        let sources = try parts.map { part -> (TelegramAPI, String) in
+            guard let api = ownerAPI(forBotId: part.botId) else {
+                throw VaultError.message(missingBotMessage(botId: part.botId, recordedUsername: part.botUsername))
+            }
+            return (api, part.telegramFileId)
+        }
+        let ext = (item.fileName as NSString).pathExtension.lowercased()
+        return try VideoStream(layout: layout, ext: ext, prefetch: prefetch, cacheMB: cacheMB) { index in
+            let (api, id) = sources[index]
+            return try await api.fileURL(fileId: id)
+        }
+    }
+
     func download(_ item: VaultItem) async throws -> URL {
         if let existing = downloadedURL(for: item), isFullyDownloaded(item) {
             transfers.complete(itemId: item.id, direction: .download)
@@ -2314,23 +2351,6 @@ final class Store: ObservableObject {
                 let paired: Bool
                 let displayOffset: Int
                 var keyOffset: Int { paired ? 10000 : 0 }
-            }
-            func documentParts(stored: [VaultPart]?, fileSize: Int64,
-                               fileId: String?, messageId: Int?,
-                               botId: String?, botUsername: String?)
-                throws -> [VaultPart] {
-                if let stored, !stored.isEmpty {
-                    return stored.sorted { $0.index < $1.index }
-                }
-                guard fileSize <= maxDownloadBytes else {
-                    throw VaultError.message("File lama ini \(formatBytes(fileSize)) tersimpan sebagai satu dokumen dan melebihi batas unduh Bot API 20 MB. Buka channel Telegram untuk mengambilnya langsung.")
-                }
-                guard let fileId else {
-                    throw VaultError.message("File belum terupload, jadi belum bisa diunduh.")
-                }
-                return [VaultPart(index: 0, messageId: messageId ?? 0,
-                                  telegramFileId: fileId, size: fileSize,
-                                  botId: botId, botUsername: botUsername)]
             }
             let primaryParts = try documentParts(
                 stored: item.parts, fileSize: item.primaryFileSize,

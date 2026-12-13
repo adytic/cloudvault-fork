@@ -753,6 +753,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            VideoSettingsSection()
             Section("Upload otomatis") {
                 Toggle("Aktif", isOn: Binding(
                     get: { store.autoEnabled },
@@ -1013,6 +1014,34 @@ struct SettingsView: View {
     private func openSystemSettings() {
         if let url = URL(string: UIApplication.openSettingsURLString) {
             UIApplication.shared.open(url)
+        }
+    }
+}
+
+private struct VideoSettingsSection: View {
+    @AppStorage("stream.enabled") private var streaming = true
+    @AppStorage("stream.prefetch") private var prefetch = 2
+    @AppStorage("stream.cache") private var cacheMB = 250
+    @AppStorage("stream.resume") private var resume = true
+
+    var body: some View {
+        Section {
+            Toggle("Streaming video", isOn: $streaming)
+            if streaming {
+                Picker("Muat lebih awal", selection: $prefetch) {
+                    Text("Nonaktif").tag(0)
+                    Text("1 bagian").tag(1)
+                    Text("2 bagian").tag(2)
+                }
+                Picker("Cache sementara", selection: $cacheMB) {
+                    ForEach([80, 150, 250], id: \.self) { size in Text("\(size) MB").tag(size) }
+                }
+            }
+            Toggle("Lanjutkan dari posisi terakhir", isOn: $resume)
+        } header: {
+            Text("Pemutaran video")
+        } footer: {
+            Text("Streaming memakai kualitas asli. Memuat bagian berikutnya bisa menambah penggunaan kuota. Cache dilepas saat kamu keluar dari video.")
         }
     }
 }

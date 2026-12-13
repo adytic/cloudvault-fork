@@ -917,13 +917,18 @@ struct TelegramAPI {
         return result
     }
 
-    func downloadFile(fileId: String, to destination: URL,
-                      progress: @escaping (Int64, Int64) -> Void = { _, _ in }) async throws {
+    func fileURL(fileId: String) async throws -> URL {
         let info: TelegramFilePath = try await call("getFile", body: ["file_id": fileId])
         guard let path = info.filePath else {
             throw VaultError.message("Telegram tidak memberi jalur file untuk diunduh.")
         }
-        let fileURL = URL(string: "https://api.telegram.org/file/bot\(token)/\(path)")!
+        guard let url = URL(string: "https://api.telegram.org/file/bot\(token)/\(path)") else { throw URLError(.badURL) }
+        return url
+    }
+
+    func downloadFile(fileId: String, to destination: URL,
+                      progress: @escaping (Int64, Int64) -> Void = { _, _ in }) async throws {
+        let fileURL = try await self.fileURL(fileId: fileId)
         try await DownloadSessionManager.shared.download(
             from: fileURL, to: destination, progress: progress)
         LocalFiles.protect(destination)
