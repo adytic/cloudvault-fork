@@ -2,6 +2,23 @@
 
 [Panduan cadangan indeks terenkripsi iOS, pemulihan dan build IPA](IOS_BACKUP.md)
 
+### Pemulihan Live Photo di iOS 1.9.1
+
+Buka foto yang sudah dicadangkan. CloudVault memakai cache lokal yang diperiksa atau
+mengambil berkas dari Telegram, termasuk video pasangan. Tekan dan tahan untuk
+memutar. Jika metadata pasangan tidak cocok, gunakan **Putar video pasangan**.
+
+Sebelum menghapus foto asli, pilih **LIVE → Periksa cadangan Telegram**. Ini
+mengunduh ulang kedua berkas, memeriksa ukuran dan SHA-256 bila tersedia, lalu
+mencoba membentuk Live Photo. Pemutaran video terpisah berarti pemulihan sebagai
+Live Photo utuh belum berhasil. Video yang tidak pernah diunggah tidak dapat dibuat
+kembali dari foto diam.
+
+Di **Pengaturan → Foto dan Live Photo**, matikan pemuatan otomatis untuk menghemat
+kuota. Secara bawaan foto hingga 80 MiB dimuat saat dibuka. Cache otomatis
+menyimpan hingga 200 MiB, dengan pengecualian sementara untuk item yang sedang
+dibuka atau diunduh. Unduhan manual dan video streaming dikelola terpisah.
+
 ### Streaming iOS 1.9.0
 
 Buka video MOV, MP4, atau M4V di Galeri dan pilih **Putar streaming**.

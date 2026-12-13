@@ -2,7 +2,7 @@ name: iOS unsigned IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10, ios/optional-key-1.8.11, ios/streaming-1.9.0]
+    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10, ios/optional-key-1.8.11, ios/streaming-1.9.0, ios/live-photo-1.9.1]
     tags: ['ios-v*']
     paths:
       - 'Sources/**'
@@ -31,10 +31,14 @@ jobs:
         run: |
           swiftc Sources/GalleryRules.swift Tests/GalleryRulesTests.swift -o "$RUNNER_TEMP/gallery-tests"
           "$RUNNER_TEMP/gallery-tests"
+      - name: Check Live Photo recovery and cache rules
+        run: |
+          swiftc Sources/PhotoRecovery.swift Tests/PhotoRecoveryTests.swift -o "$RUNNER_TEMP/photo-tests"
+          "$RUNNER_TEMP/photo-tests"
       - name: Decode multipart video and test seeking
         timeout-minutes: 3
         run: |
-          swiftc Sources/VideoStream.swift Tests/VideoStreamTests.swift -o "$RUNNER_TEMP/stream-tests"
+          swiftc Sources/VideoStream.swift Tests/MotionFixture.swift Tests/VideoStreamTests.swift -o "$RUNNER_TEMP/stream-tests"
           "$RUNNER_TEMP/stream-tests"
       - name: Generate project and build for iPhone
         run: |

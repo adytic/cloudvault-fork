@@ -86,6 +86,11 @@ final class Store: ObservableObject {
     // (viewer, file manager, simpan, bagikan) berbagi tugas yang sama.
     private var downloadTasks: [UUID: Task<URL, Error>] = [:]
     private let downloadGate = DownloadGate()
+    private var previewUse: [UUID: Date] = [:]
+    private var visiblePhotos = Set<UUID>()
+    #if DEBUG && targetEnvironment(simulator)
+    var fixtureDocuments = [String: Data]()
+    #endif
     private var transfersCancellable: AnyCancellable?
 
     private var observer: PhotoChangeObserver?
@@ -406,6 +411,9 @@ final class Store: ObservableObject {
     }
 
     func saveIndex() {
+        #if DEBUG && targetEnvironment(simulator)
+        if !fixtureDocuments.isEmpty { return }
+        #endif
         guard !indexLoadFailed else { return }
         guard let data = try? JSONEncoder().encode(items) else { return }
         do {
@@ -1360,6 +1368,9 @@ final class Store: ObservableObject {
                 // Item lama yang belum punya komponen pasangan dilengkapi
                 // di sini dari asetnya.
                 let isLive = PhotoExporter.isLivePhoto(found)
+                if found.mediaSubtypes.contains(.photoLive), !isLive {
+                    throw VaultError.message("Video pasangan Live Photo tidak tersedia. Cadangan belum lengkap.")
+                }
                 if isLive, item.livePhoto == nil {
                     item.livePhoto = PhotoExporter.livePhotoComponent(for: found)
                 }
@@ -1457,10 +1468,18 @@ final class Store: ObservableObject {
                 }
             }
             // Ukuran item adalah total kedua komponen Live Photo.
+            if let live = item.livePhoto {
+                guard stillSize > 0, pairedSize > 0, live.sha256 != nil else {
+                    throw VaultError.message("Foto atau video pasangan kosong. Cadangan Live Photo belum lengkap.")
+                }
+            }
             let size = stillSize + pairedSize
             item.fileSize = size
             if item.sha256 == nil {
                 item.sha256 = sha256Hex(ofFileAt: fileURL)
+            }
+            if item.isLivePhoto, item.sha256 == nil {
+                throw VaultError.message("Foto utama gagal diperiksa.")
             }
             // Deteksi duplikat berdasarkan isi file, bukan nama. Live
             // Photo hanya duplikat bila kedua komponennya sama.
@@ -1668,6 +1687,10 @@ final class Store: ObservableObject {
                 ?? item.livePhoto.map {
                     max(1, Int(($0.fileSize + chunkBytes - 1) / chunkBytes))
                 } ?? 0
+            if item.isLivePhoto {
+                try validatePhotoParts(finalParts, size: stillSize, label: "Foto utama")
+                try validatePhotoParts(finalPairedParts, size: pairedSize, label: "Video pasangan")
+            }
             guard finalParts.count == stillParts,
                   finalPairedParts.count == expectedPaired else {
                 throw VaultError.message("Sebagian potongan belum terkirim. Coba lagi untuk melanjutkannya.")
@@ -2289,18 +2312,64 @@ final class Store: ObservableObject {
         }
     }
 
-    func download(_ item: VaultItem) async throws -> URL {
-        if let existing = downloadedURL(for: item), isFullyDownloaded(item) {
+    private func validatePhotoParts(_ parts: [VaultPart], size: Int64, label: String) throws {
+        guard PhotoRecovery.valid(parts.map { ($0.index, $0.size, $0.telegramFileId) }, expected: size) else {
+            throw VaultError.message("\(label) tidak lengkap di indeks Telegram. Periksa cadangan sebelum menghapus foto asli.")
+        }
+    }
+
+    func viewingPhoto(_ id: UUID, active: Bool) {
+        if active {
+            visiblePhotos.insert(id)
+            if item(id: id)?.downloadedName?.hasPrefix("preview-") == true { previewUse[id] = Date() }
+        } else {
+            visiblePhotos.remove(id)
+        }
+    }
+
+    private func trimPreviews() {
+        let entries = items.compactMap { item -> (UUID, Int64, Date)? in
+            guard item.downloadedName?.hasPrefix("preview-") == true else { return nil }
+            return (item.id, item.fileSize, previewUse[item.id] ?? .distantPast)
+        }
+        let victims = Set(PhotoRecovery.evictions(entries, protected: visiblePhotos.union(downloadTasks.keys)))
+        guard !victims.isEmpty else { return }
+        var revised = items
+        for i in revised.indices where victims.contains(revised[i].id) {
+            let id = revised[i].id
+            for name in [revised[i].downloadedName, revised[i].livePhoto?.downloadedName].compactMap({ $0 })
+                where name.hasPrefix("preview-\(id.uuidString)") && name == (name as NSString).lastPathComponent {
+                try? FileManager.default.removeItem(at: LocalFiles.downloadsDir.appendingPathComponent(name))
+            }
+            revised[i].downloadedName = nil
+            revised[i].livePhoto?.downloadedName = nil
+            previewUse[id] = nil
+            transfers.remove(itemId: id, direction: .download)
+        }
+        items = revised
+        saveIndex()
+    }
+
+    func download(_ item: VaultItem, preview: Bool = false, recheck: Bool = false) async throws -> URL {
+        if let running = downloadTasks[item.id] {
+            if recheck { throw VaultError.message("Tunggu sampai unduhan selesai, lalu periksa kembali.") }
+            return try await running.value
+        }
+        let auto = (preview || item.downloadedName?.hasPrefix("preview-") == true)
+            && item.kind == .photo && item.fileSize > 0 && item.fileSize <= PhotoRecovery.maximumAutomaticSize
+            && (item.downloadedName == nil || item.downloadedName?.hasPrefix("preview-") == true)
+        if auto { previewUse[item.id] = Date() }
+        if !recheck, let existing = downloadedURL(for: item), isFullyDownloaded(item) {
             transfers.complete(itemId: item.id, direction: .download)
             return existing
         }
-        if let running = downloadTasks[item.id] {
-            return try await running.value
-        }
         let task = Task { [weak self] () throws -> URL in
             guard let self else { throw CancellationError() }
-            defer { self.downloadTasks[item.id] = nil }
-            return try await self.performDownload(item)
+            defer {
+                self.downloadTasks[item.id] = nil
+                if auto { self.trimPreviews() }
+            }
+            return try await self.performDownload(item, preview: auto, recheck: recheck)
         }
         downloadTasks[item.id] = task
         return try await task.value
@@ -2335,10 +2404,15 @@ final class Store: ObservableObject {
         return size
     }
 
-    private func performDownload(_ item: VaultItem) async throws -> URL {
+    private func performDownload(_ item: VaultItem, preview: Bool, recheck: Bool) async throws -> URL {
         let itemId = item.id
+        #if DEBUG && targetEnvironment(simulator)
+        let fixture = !fixtureDocuments.isEmpty
+        #else
+        let fixture = false
+        #endif
         do {
-            guard api != nil else {
+            guard fixture || api != nil else {
                 throw VaultError.message("Belum terhubung ke Telegram.")
             }
             // Dokumen yang diunduh: file utama dan, untuk Live Photo,
@@ -2361,6 +2435,9 @@ final class Store: ObservableObject {
                 sha256: item.sha256, fileName: item.fileName,
                 paired: false, displayOffset: 0)]
             if let live = item.livePhoto {
+                guard !(live.parts ?? []).isEmpty || live.telegramFileId != nil else {
+                    throw VaultError.message("Indeks tidak memuat video pasangan. Pertahankan foto asli dan periksa cadangan Telegram.")
+                }
                 documents.append(DownloadDocument(
                     parts: try documentParts(
                         stored: live.parts, fileSize: live.fileSize,
@@ -2371,9 +2448,14 @@ final class Store: ObservableObject {
                     fileName: live.fileName, paired: true,
                     displayOffset: primaryParts.count))
             }
+            if item.isLivePhoto {
+                for doc in documents {
+                    try validatePhotoParts(doc.parts, size: doc.size, label: doc.paired ? "Video pasangan" : "Foto utama")
+                }
+            }
             let allParts = documents.flatMap { $0.parts }
             // Semua potongan harus bisa diunduh bot pemiliknya.
-            for part in allParts where ownerAPI(forBotId: part.botId) == nil {
+            for part in allParts where !fixture && ownerAPI(forBotId: part.botId) == nil {
                 throw VaultError.message(missingBotMessage(
                     botId: part.botId, recordedUsername: part.botUsername))
             }
@@ -2390,7 +2472,7 @@ final class Store: ObservableObject {
             for doc in documents {
                 for part in doc.parts {
                     let key = part.index + doc.keyOffset
-                    if let size = cachedPartSize(itemId: itemId, index: key),
+                    if !recheck, let size = cachedPartSize(itemId: itemId, index: key),
                        part.size == 0 || size == part.size {
                         cached[key] = size
                     } else {
@@ -2448,7 +2530,7 @@ final class Store: ObservableObject {
             var destinations: [Bool: (url: URL, name: String)] = [:]
             for doc in documents {
                 let ext = (doc.fileName as NSString).pathExtension
-                let base = doc.paired ? "\(itemId.uuidString)-live" : itemId.uuidString
+                let base = (preview ? "preview-" : "") + itemId.uuidString + (doc.paired ? "-live" : "")
                 let name = ext.isEmpty ? base : "\(base).\(ext)"
                 let destination = LocalFiles.downloadsDir.appendingPathComponent(name)
                 let tempDestination = LocalFiles.downloadsDir
@@ -2500,7 +2582,7 @@ final class Store: ObservableObject {
                     expectedHash == nil
                         || sha256Hex(ofFileAt: tempDestination) == expectedHash
                 }.value
-                if (doc.size > 0 && mergedSize != doc.size) || !hashOK {
+                if (doc.size > 0 && mergedSize != doc.size) || !hashOK || (item.isLivePhoto && mergedSize == 0) {
                     try? FileManager.default.removeItem(at: tempDestination)
                     for part in doc.parts {
                         try? FileManager.default.removeItem(at: partCacheURL(
@@ -2508,8 +2590,15 @@ final class Store: ObservableObject {
                     }
                     throw VaultError.message("Verifikasi hasil unduhan gagal. Cache potongan dibersihkan, coba unduh lagi.")
                 }
-                try? FileManager.default.removeItem(at: destination)
-                try FileManager.default.moveItem(at: tempDestination, to: destination)
+                if Task.isCancelled || currentItem(itemId) == nil {
+                    try? FileManager.default.removeItem(at: tempDestination)
+                    throw CancellationError()
+                }
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    _ = try FileManager.default.replaceItemAt(destination, withItemAt: tempDestination)
+                } else {
+                    try FileManager.default.moveItem(at: tempDestination, to: destination)
+                }
                 LocalFiles.protect(destination)
                 for part in doc.parts {
                     try? FileManager.default.removeItem(at: partCacheURL(
@@ -2544,7 +2633,13 @@ final class Store: ObservableObject {
                     copy.duration = copy.metadata?.durationSeconds
                 }
             }
-            update(copy)
+            guard var latest = currentItem(itemId), !Task.isCancelled else { throw CancellationError() }
+            latest.downloadedName = primary.name
+            latest.livePhoto?.downloadedName = destinations[true]?.name
+            if latest.metadata == nil { latest.metadata = copy.metadata }
+            if latest.localIdentifier == nil { latest.createdAt = copy.createdAt }
+            if latest.duration == nil { latest.duration = copy.duration }
+            update(latest)
             transfers.complete(itemId: itemId, direction: .download)
             return primary.url
         } catch {
@@ -2566,6 +2661,12 @@ final class Store: ObservableObject {
                               partCount: Int, totalBytes: Int64,
                               keyOffset: Int = 0,
                               displayOffset: Int = 0) async throws {
+        #if DEBUG && targetEnvironment(simulator)
+        if let bytes = fixtureDocuments[part.telegramFileId] {
+            try bytes.write(to: partCacheURL(itemId: item.id, index: part.index + keyOffset), options: .atomic)
+            return
+        }
+        #endif
         // Unduh memakai bot pemilik potongan ini.
         guard let api = ownerAPI(forBotId: part.botId) else {
             throw VaultError.message(missingBotMessage(
@@ -2661,7 +2762,7 @@ final class Store: ObservableObject {
         guard needsExtraction else { return }
         var updated = current
         var extracted: MediaMetadata?
-        if let localId = current.localIdentifier,
+        if current.status != .done, let localId = current.localIdentifier,
            let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil).firstObject {
             extracted = await MetadataExtractor.extract(asset: asset, fileName: current.fileName,
                                                         kind: current.kind)
@@ -2696,7 +2797,13 @@ final class Store: ObservableObject {
            let capture = MetadataExtractor.saneCaptureDate(updated.metadata?.captureDate) {
             updated.createdAt = capture
         }
-        update(updated)
+        // Metadata extraction can finish after a Telegram download. Keep the
+        // latest file references and any edits made while awaiting geocoding.
+        guard var latest = currentItem(item.id) else { return }
+        latest.metadata = updated.metadata
+        if latest.duration == nil { latest.duration = updated.duration }
+        if latest.localIdentifier == nil { latest.createdAt = updated.createdAt }
+        update(latest)
     }
 
     // Mengembalikan true bila ada pesan channel yang tidak bisa dihapus
@@ -2888,6 +2995,7 @@ final class Store: ObservableObject {
     }
 
     func clearCache() {
+        previewUse.removeAll()
         ThumbnailImageCache.clear()
         LocalFiles.clearDirectory(LocalFiles.thumbsDir)
         LocalFiles.clearDirectory(LocalFiles.downloadsDir)

@@ -753,6 +753,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            PhotoSettingsSection()
             VideoSettingsSection()
             Section("Upload otomatis") {
                 Toggle("Aktif", isOn: Binding(
@@ -1042,6 +1043,20 @@ private struct VideoSettingsSection: View {
             Text("Pemutaran video")
         } footer: {
             Text("Streaming memakai kualitas asli. Memuat bagian berikutnya bisa menambah penggunaan kuota. Cache dilepas saat kamu keluar dari video.")
+        }
+    }
+}
+
+private struct PhotoSettingsSection: View {
+    @AppStorage("gallery.autoPhotos") private var automatic = true
+
+    var body: some View {
+        Section {
+            Toggle("Muat foto dari Telegram", isOn: $automatic)
+        } header: {
+            Text("Foto dan Live Photo")
+        } footer: {
+            Text("Saat dibuka, foto hingga 80 MB dimuat otomatis, termasuk video pasangan. Data seluler bisa terpakai. Cache otomatis dibatasi 200 MB. Matikan untuk memuat secara manual.")
         }
     }
 }

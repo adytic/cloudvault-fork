@@ -1,5 +1,6 @@
 import SwiftUI
 import LocalAuthentication
+import CryptoKit
 
 @main
 struct CloudVaultForkApp: App {
@@ -229,6 +230,25 @@ private extension Store {
                 UIColor.white.withAlphaComponent(0.36).setFill()
                 context.cgContext.fillEllipse(in: CGRect(x: 30, y: 15, width: 80, height: 80))
             }
+        }
+        if let encoded = ProcessInfo.processInfo.environment["TEST_MOTION"],
+           let clip = Data(base64Encoded: encoded), let still = posters[0].jpegData(compressionQuality: 0.9) {
+            func hash(_ data: Data) -> String {
+                SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            }
+            // No PHAsset or iCloud access. The two files deliberately lack matching
+            // Live Photo metadata so recovery must offer the separate motion clip.
+            fixtureDocuments = ["still": still, "motion": clip]
+            var photo = VaultItem(fileName: "Pemulihan.jpg", kind: .photo, status: .done, createdAt: Date())
+            photo.telegramFileId = "still"
+            photo.fileSize = Int64(still.count + clip.count)
+            photo.sha256 = hash(still)
+            photo.livePhoto = LivePhotoComponent(fileName: "Pemulihan.mp4", fileSize: Int64(clip.count),
+                                                sha256: hash(clip), telegramFileId: "motion")
+            ThumbnailImageCache.store(posters[0], for: photo.id)
+            items = [photo]
+            isConnected = true
+            return
         }
         items = (0..<180).map { i in
             let date = Date(timeIntervalSince1970: 1_785_000_000 - Double(i / 12) * 86400)

@@ -58,4 +58,31 @@ final class NavigationUITests: XCTestCase {
         library.tap()
         XCTAssertTrue(app.staticTexts["Perpustakaan"].waitForExistence(timeout: 5))
     }
+
+    @MainActor
+    func testPhotoRecoveryWithoutOriginal() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-NavigationFixture", "-AppleLanguages", "(id)", "-AppleLocale", "id_ID"]
+        app.launchEnvironment["TEST_MOTION"] = MotionFixture.movie.base64EncodedString()
+        app.launch()
+        let cell = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Pemulihan.jpg")).firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 12))
+        cell.tap()
+        let motion = app.buttons["Putar video pasangan"].firstMatch
+        XCTAssertTrue(motion.waitForExistence(timeout: 15))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Pemulihan tanpa foto asli"
+        shot.lifetime = .keepAlways
+        add(shot)
+        app.buttons["Kembali"].firstMatch.tap()
+        XCTAssertTrue(cell.waitForExistence(timeout: 5))
+        cell.tap()
+        XCTAssertTrue(motion.waitForExistence(timeout: 12))
+        let cached = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@", "Cache Telegram")).firstMatch
+        XCTAssertTrue(cached.waitForExistence(timeout: 5))
+        motion.tap()
+        XCTAssertTrue(app.buttons["Maju 10 detik"].waitForExistence(timeout: 6))
+    }
 }

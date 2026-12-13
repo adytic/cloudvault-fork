@@ -105,7 +105,7 @@ struct ThumbnailView: View {
         // pipeline, lanjut ke sumber berikutnya.
         if let localId = live.localIdentifier,
            let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil).firstObject,
-           let poster = await Self.requestPoster(for: asset) {
+           let poster = await Self.requestPoster(for: asset, network: live.status != .done) {
             adopt(poster, for: live, saveToDisk: true)
             return
         }
@@ -159,10 +159,10 @@ struct ThumbnailView: View {
         }
     }
 
-    private static func requestPoster(for asset: PHAsset) async -> UIImage? {
+    private static func requestPoster(for asset: PHAsset, network: Bool) async -> UIImage? {
         await withCheckedContinuation { continuation in
             let options = PHImageRequestOptions()
-            options.isNetworkAccessAllowed = true
+            options.isNetworkAccessAllowed = network
             // highQualityFormat memanggil callback sekali dengan hasil akhir,
             // bukan versi degraded yang harus ditunggu lanjutannya.
             options.deliveryMode = .highQualityFormat
@@ -1196,6 +1196,12 @@ struct ViewerPage: View {
     @State private var shareURLs: [URL] = []
     @State private var livePhoto: PHLivePhoto?
     @State private var livePlayTrigger = 0
+    @State private var mediaSource: PhotoRecovery.Source?
+    @State private var photoIssue: String?
+    @State private var motionURL: URL?
+    @State private var requestedPhotoIDs: [PHImageRequestID] = []
+    @State private var photoGeneration = UUID()
+    @AppStorage("gallery.autoPhotos") private var autoPhotos = true
     @AppStorage("stream.enabled") private var streaming = true
     @AppStorage("stream.prefetch") private var prefetch = 2
     @AppStorage("stream.cache") private var cacheMB = 250
@@ -1237,6 +1243,7 @@ struct ViewerPage: View {
                         .padding(.top, 10)
                         .padding(.horizontal, 16)
                     Spacer()
+                    photoStatus.padding(.horizontal, 18).padding(.bottom, 10)
                     if let player {
                         if videoMonitor.stream != nil {
                             Button {
@@ -1263,15 +1270,16 @@ struct ViewerPage: View {
                 videoCenterTransport(player: player)
             }
         }
-        .task(id: item.id) { await loadInitial() }
-        .onChange(of: currentId) { _, _ in
-            if currentId != item.id {
-                stopStream()
-            }
-            Task { await loadInitial() }
+        .task(id: currentId == item.id ? liveItem.status.rawValue : "offscreen") {
+            guard currentId == item.id else { return }
+            if liveItem.kind == .photo { store.viewingPhoto(item.id, active: true) }
+            await loadInitial()
+        }
+        .onChange(of: currentId) { _, id in
+            if id != item.id { leavePage() }
         }
         .onAppear { visiblePage = true }
-        .onDisappear { visiblePage = false; stopStream() }
+        .onDisappear { visiblePage = false; leavePage() }
         .onChange(of: videoMonitor.failed) { _, failed in
             if failed, currentId == item.id, videoMonitor.stream != nil {
                 stopStream()
@@ -1383,36 +1391,13 @@ struct ViewerPage: View {
                     .onTapGesture(count: 2) {
                         withAnimation { scale = scale > 1 ? 1 : 2.5 }
                     }
-                    .overlay(alignment: .bottom) {
-                        if liveItem.isLivePhoto {
-                            Button {
-                                Task { await playLivePhoto() }
-                            } label: {
-                                Label(isDownloading ? "Mengunduh Live Photo"
-                                      : "Putar Live Photo",
-                                      systemImage: "livephoto.play")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(Color.black.opacity(0.55),
-                                                in: Capsule())
-                            }
-                            .disabled(isBusy || isDownloading)
-                            .padding(.bottom, 12)
-                        }
-                    }
+                    .simultaneousGesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in
+                        guard liveItem.isLivePhoto, !showStillOnly else { return }
+                        Task { await playLivePhoto() }
+                    })
             } else {
-                VStack(spacing: 12) {
-                    ThumbnailView(item: liveItem, contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: 420)
-                    iCloudProgressView
-                    transferProgressView
-                    if isBusy && iCloudProgress == nil && !isDownloading {
-                        ProgressView().tint(.white)
-                    }
-                }
-                .padding()
+                ThumbnailView(item: liveItem, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
             VStack(spacing: 12) {
@@ -1616,6 +1601,7 @@ struct ViewerPage: View {
                 livePill
             }
             Spacer()
+            sourceBadge
         }
     }
 
@@ -1638,7 +1624,19 @@ struct ViewerPage: View {
                 } label: {
                     Label("Putar Live Photo", systemImage: "livephoto.play")
                 }
+                if player != nil {
+                    Button("Kembali ke foto", systemImage: "photo") { closeMotion() }
+                } else if let motionURL {
+                    Button("Putar video pasangan", systemImage: "film") { playMotion(motionURL) }
+                }
+                if liveItem.status == .done {
+                    Button("Periksa cadangan Telegram (\(formatBytes(liveItem.fileSize)))", systemImage: "checkmark.shield") {
+                        closeMotion()
+                        Task { await restorePhoto(automatic: false, recheck: true) }
+                    }
+                }
                 Button {
+                    closeMotion()
                     showStillOnly.toggle()
                 } label: {
                     Label(showStillOnly ? "Tampilkan Live Photo" : "Tampilkan foto still saja",
@@ -2086,14 +2084,26 @@ struct ViewerPage: View {
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
-    // Jarak halaman dari halaman aktif. Halaman yang jauh tidak
-    // memuat gambar penuh sampai menjadi tetangga halaman aktif,
-    // jadi geser cepat tidak memicu puluhan decode gambar sekaligus.
-    private var pageDistance: Int {
-        guard let index = items.firstIndex(where: { $0.id == item.id }),
-              let current = items.firstIndex(where: { $0.id == currentId })
-        else { return 0 }
-        return abs(index - current)
+    private func stopPhotoRequests() {
+        photoGeneration = UUID()
+        for id in requestedPhotoIDs { PHImageManager.default().cancelImageRequest(id) }
+        requestedPhotoIDs.removeAll()
+        iCloudProgress = nil
+    }
+
+    private func leavePage() {
+        stopStream()
+        if item.kind == .photo {
+            stopPhotoRequests()
+            store.viewingPhoto(item.id, active: false)
+            closeMotion()
+            livePhoto = nil
+            motionURL = nil
+            image = nil
+            photoIssue = nil
+            mediaSource = nil
+            livePlayTrigger = 0
+        }
     }
 
     // Decode gambar di luar main thread agar tampil pertama kali
@@ -2106,11 +2116,10 @@ struct ViewerPage: View {
     }
 
     private func loadInitial() async {
-        if pageDistance > 1 { return }
         if player != nil { return }
-        if image != nil, livePhoto != nil || !liveItem.isLivePhoto { return }
         if liveItem.kind == .video {
             if let url = store.downloadedURL(for: liveItem) {
+                mediaSource = .cache
                 let newPlayer = AVPlayer(url: url)
                 player = newPlayer
                 videoMonitor.attach(newPlayer, resumeID: resume ? item.id : nil)
@@ -2118,19 +2127,18 @@ struct ViewerPage: View {
             return
         }
         guard liveItem.kind == .photo else { return }
-        if liveItem.isLivePhoto, store.isFullyDownloaded(liveItem),
-           let still = store.downloadedURL(for: liveItem),
-           let paired = store.pairedDownloadedURL(for: liveItem) {
-            image = await Self.decodedImage(at: still)
-            livePhoto = await Self.makeLivePhoto(still: still, paired: paired,
-                                                 placeholder: image)
-            if livePhoto != nil { return }
+        stopPhotoRequests()
+        let generation = photoGeneration
+        if liveItem.status == .done {
+            livePhoto = nil
+            if !store.isFullyDownloaded(liveItem) {
+                try? await Task.sleep(nanoseconds: 320_000_000)
+                guard currentId == item.id, !Task.isCancelled, generation == photoGeneration else { return }
+            }
+            await restorePhoto(automatic: true)
+            return
         }
-        if let url = store.downloadedURL(for: liveItem),
-           let loaded = await Self.decodedImage(at: url) {
-            image = loaded
-            if !liveItem.isLivePhoto { return }
-        }
+        mediaSource = .device
         if let localId = liveItem.localIdentifier,
            let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil).firstObject {
             if liveItem.isLivePhoto {
@@ -2139,23 +2147,26 @@ struct ViewerPage: View {
                 liveOptions.deliveryMode = .highQualityFormat
                 liveOptions.progressHandler = { fraction, _, _, _ in
                     Task { @MainActor in
+                        guard generation == photoGeneration, currentId == item.id else { return }
                         if fraction > 0, fraction < 1 {
+                            mediaSource = .cloud
                             iCloudProgress = fraction
                         }
                     }
                 }
-                PHImageManager.default().requestLivePhoto(
+                let liveID = PHImageManager.default().requestLivePhoto(
                     for: asset,
                     targetSize: CGSize(width: 1800, height: 1800),
                     contentMode: .aspectFit,
                     options: liveOptions
                 ) { result, _ in
                     Task { @MainActor in
+                        guard generation == photoGeneration, currentId == item.id else { return }
                         iCloudProgress = nil
                         if let result { livePhoto = result }
                     }
                 }
-                if image != nil { return }
+                requestedPhotoIDs.append(liveID)
             }
             let options = PHImageRequestOptions()
             options.isNetworkAccessAllowed = true
@@ -2164,24 +2175,28 @@ struct ViewerPage: View {
             // spinner kosong. Aset lokal tidak memicu handler ini.
             options.progressHandler = { fraction, _, _, _ in
                 Task { @MainActor in
+                    guard generation == photoGeneration, currentId == item.id else { return }
                     if fraction > 0, fraction < 1 {
+                        mediaSource = .cloud
                         iCloudProgress = fraction
                     }
                 }
             }
-            PHImageManager.default().requestImage(
+            let stillID = PHImageManager.default().requestImage(
                 for: asset,
                 targetSize: CGSize(width: 1800, height: 1800),
                 contentMode: .aspectFit,
                 options: options
             ) { result, _ in
                 Task { @MainActor in
-                    iCloudProgress = nil
+                    guard generation == photoGeneration, currentId == item.id else { return }
+                    if !liveItem.isLivePhoto { iCloudProgress = nil }
                     if let result {
                         image = result
                     }
                 }
             }
+            requestedPhotoIDs.append(stillID)
         } else if let name = liveItem.thumbnailName {
             image = await Self.decodedImage(
                 at: LocalFiles.thumbsDir.appendingPathComponent(name))
@@ -2189,26 +2204,7 @@ struct ViewerPage: View {
     }
 
     private func downloadOriginal() async {
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let url = try await store.download(liveItem)
-            if liveItem.kind == .photo {
-                image = UIImage(contentsOfFile: url.path)
-                if liveItem.isLivePhoto,
-                   let paired = store.pairedDownloadedURL(for: liveItem) {
-                    livePhoto = await Self.makeLivePhoto(
-                        still: url, paired: paired, placeholder: image)
-                }
-                message = liveItem.isLivePhoto
-                    ? "Live Photo selesai diunduh."
-                    : "Foto asli selesai diunduh."
-            }
-        } catch {
-            if !(error is CancellationError) {
-                message = safeErrorText(error)
-            }
-        }
+        await restorePhoto(automatic: false)
     }
 
     private static func makeLivePhoto(still: URL, paired: URL,
@@ -2220,44 +2216,166 @@ struct ViewerPage: View {
                 placeholderImage: placeholder,
                 targetSize: CGSize(width: 1800, height: 1800),
                 contentMode: .aspectFit
-            ) { result, _ in
-                if !resumed {
+            ) { result, info in
+                let cancelled = info[PHLivePhotoInfoCancelledKey] as? Bool == true
+                let failed = info[PHLivePhotoInfoErrorKey] != nil
+                guard PhotoRecovery.isFinal(degraded: info[PHLivePhotoInfoIsDegradedKey] as? Bool == true,
+                                            cancelled: cancelled, failed: failed) else { return }
+                DispatchQueue.main.async {
+                    guard !resumed else { return }
                     resumed = true
-                    continuation.resume(returning: result)
+                    continuation.resume(returning: cancelled || failed ? nil : result)
                 }
             }
         }
     }
 
-    private func playLivePhoto() async {
-        if livePhoto != nil {
-            livePlayTrigger += 1
+    @ViewBuilder
+    private var photoStatus: some View {
+        if liveItem.kind == .photo, player == nil {
+            if isDownloading {
+                transferProgressView
+                    .padding(12).background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 16))
+            } else if let photoIssue {
+                VStack(spacing: 8) {
+                    Text(photoIssue).font(.footnote).multilineTextAlignment(.center).lineLimit(4)
+                    Button("Muat dari Telegram") {
+                        Task { await restorePhoto(automatic: false, recheck: store.isFullyDownloaded(liveItem)) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isBusy)
+                }
+                .foregroundStyle(.white).padding(12)
+                .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 16))
+            } else if isBusy {
+                ProgressView().tint(.white).padding(12).background(.black.opacity(0.6), in: Circle())
+            } else if iCloudProgress != nil {
+                iCloudProgressView.padding(12).background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 16))
+            } else if motionURL != nil, livePhoto == nil, !showStillOnly {
+                Button {
+                    Task { await playLivePhoto() }
+                } label: {
+                    Label("Putar video pasangan", systemImage: "play.fill")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                        .padding(12).background(.black.opacity(0.65), in: Capsule())
+                }
+            }
+        }
+    }
+
+    private var sourceBadge: some View {
+        let source = videoMonitor.stream != nil ? PhotoRecovery.Source.telegram : mediaSource
+        return Group {
+            if let source {
+                let icon = source == .telegram ? "paperplane.fill" :
+                    source == .cloud ? "icloud.fill" : "internaldrive.fill"
+                Label(source.rawValue, systemImage: icon)
+                    .font(.caption.weight(.medium)).foregroundStyle(.white)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .cloudVaultLiquidGlass(in: Capsule())
+                    .accessibilityLabel(source.rawValue)
+                    .accessibilityIdentifier("media.source")
+            }
+        }
+    }
+
+    private func restorePhoto(automatic: Bool, recheck: Bool = false, play: Bool = false) async {
+        guard currentId == item.id, !isBusy, liveItem.status == .done else { return }
+        let snapshot = liveItem
+        let source = PhotoRecovery.source(backedUp: true, cached: !recheck && store.isFullyDownloaded(snapshot))
+        mediaSource = source
+        if automatic, source == .telegram,
+           !autoPhotos || snapshot.fileSize <= 0 || snapshot.fileSize > PhotoRecovery.maximumAutomaticSize {
+            photoIssue = "Unduh foto asli dari Telegram (\(formatBytes(snapshot.fileSize))) untuk membukanya."
             return
         }
         isBusy = true
+        photoIssue = nil
         defer { isBusy = false }
         do {
-            let still = try await store.download(liveItem)
-            image = UIImage(contentsOfFile: still.path)
-            guard let paired = store.pairedDownloadedURL(for: liveItem) else {
-                message = "Video pasangan Live Photo belum terunduh."
-                return
+            let still = try await store.download(snapshot, preview: automatic, recheck: recheck)
+            guard currentId == item.id, !Task.isCancelled else { return }
+            let paired = store.pairedDownloadedURL(for: liveItem)
+            if source == .cache {
+                let intact = await Task.detached(priority: .utility) {
+                    func valid(_ url: URL, size: Int64, hash: String?) -> Bool {
+                        guard let bytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                              bytes > 0, size == 0 || Int64(bytes) == size else { return false }
+                        return hash == nil || sha256Hex(ofFileAt: url) == hash
+                    }
+                    guard valid(still, size: snapshot.primaryFileSize, hash: snapshot.sha256) else { return false }
+                    if let live = snapshot.livePhoto {
+                        guard let paired else { return false }
+                        return valid(paired, size: live.fileSize, hash: live.sha256)
+                    }
+                    return true
+                }.value
+                guard intact else { throw VaultError.message("Cache tidak utuh. Muat ulang dari Telegram.") }
             }
-            livePhoto = await Self.makeLivePhoto(
-                still: still, paired: paired, placeholder: image)
-            if livePhoto != nil {
-                livePlayTrigger += 1
-            } else {
-                // Cadangan: putar video pasangannya langsung.
-                let newPlayer = AVPlayer(url: paired)
-                player = newPlayer
-                videoMonitor.attach(newPlayer)
-                newPlayer.play()
+            guard let decoded = await Self.decodedImage(at: still) else {
+                throw VaultError.message("Foto utama tidak dapat dibaca.")
+            }
+            guard currentId == item.id, !Task.isCancelled else { return }
+            image = decoded
+            if snapshot.isLivePhoto {
+                guard let paired else { throw VaultError.message("Video pasangan tidak tersedia.") }
+                let asset = AVURLAsset(url: paired)
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                guard !tracks.isEmpty, try await asset.load(.isPlayable) else {
+                    throw VaultError.message("Video pasangan tidak dapat diputar.")
+                }
+                let result = await Self.makeLivePhoto(still: still, paired: paired, placeholder: decoded)
+                guard currentId == item.id, !Task.isCancelled else { return }
+                motionURL = paired
+                livePhoto = result
+                if play {
+                    showStillOnly = false
+                    if result != nil { livePlayTrigger += 1 }
+                    else { playMotion(paired) }
+                }
+                if recheck {
+                    let check = snapshot.sha256 != nil && snapshot.livePhoto?.sha256 != nil
+                        ? "SHA-256 kedua file cocok." : "Indeks lama tidak menyertakan kedua hash."
+                    let outcome = result == nil
+                        ? "iOS tidak dapat menyatukannya. Video pasangan bisa diputar terpisah."
+                        : "Live Photo berhasil dibentuk kembali."
+                    message = "Foto dan video berhasil diunduh dari Telegram. \(check) \(outcome)"
+                }
             }
         } catch {
-            if !(error is CancellationError) {
-                message = safeErrorText(error)
-            }
+            guard currentId == item.id, !Task.isCancelled else { return }
+            photoIssue = error is CancellationError ? "Unduhan dibatalkan." : safeErrorText(error)
+        }
+    }
+
+    private func playMotion(_ url: URL) {
+        showStillOnly = false
+        let movie = AVPlayer(url: url)
+        player = movie
+        videoMonitor.attach(movie)
+        movie.play()
+        controlsVisible = true
+    }
+
+    private func closeMotion() {
+        guard liveItem.isLivePhoto, let player else { return }
+        player.pause()
+        videoMonitor.detach()
+        self.player = nil
+    }
+
+    private func playLivePhoto() async {
+        guard !isBusy, currentId == item.id else { return }
+        closeMotion()
+        showStillOnly = false
+        if livePhoto != nil { livePlayTrigger += 1 }
+        else if let motionURL, FileManager.default.fileExists(atPath: motionURL.path) {
+            playMotion(motionURL)
+        } else if liveItem.status == .done {
+            await restorePhoto(automatic: false, recheck: photoIssue != nil, play: true)
+        } else {
+            message = "Live Photo belum tersedia. Tunggu hingga pemuatan atau pencadangan selesai."
         }
     }
 
@@ -2291,6 +2409,7 @@ struct ViewerPage: View {
         do {
             let url = try await store.download(liveItem)
             guard visiblePage, currentId == item.id else { return }
+            mediaSource = .telegram
             let newPlayer = AVPlayer(url: url)
             player = newPlayer
             videoMonitor.attach(newPlayer, resumeID: resume ? item.id : nil)
