@@ -1,0 +1,73 @@
+name: iOS unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, ios/index-backup-ipa]
+    tags: ['ios-v*']
+    paths:
+      - 'Sources/**'
+      - 'Resources/**'
+      - 'ShareExtension/**'
+      - 'project.yml'
+      - '.github/workflows/ios-unsigned.yml'
+      - 'Tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generate project and build for iPhone
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          xcodebuild -project CloudVaultFork.xcodeproj -scheme CloudVaultFork \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" build
+      - name: Package app and share extension
+        run: |
+          set -euo pipefail
+          mkdir Payload
+          app=Payload/CloudVaultFork.app
+          ditto build/Build/Products/Release-iphoneos/CloudVaultFork.app "$app"
+          test -x "$app/CloudVaultFork"
+          test -x "$app/PlugIns/CloudVaultShare.appex/CloudVaultShare"
+          ditto -c -k --keepParent Payload CloudVaultFork-unsigned.ipa
+          unzip -tq CloudVaultFork-unsigned.ipa
+          shasum -a 256 CloudVaultFork-unsigned.ipa > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CloudVaultFork-unsigned
+          path: |
+            CloudVaultFork-unsigned.ipa
+            SHA256SUMS.txt
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/ios-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CloudVaultFork-unsigned
+      - name: Publish unsigned IPA for existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "CloudVault Fork $GITHUB_REF_NAME" \
+            --notes "IPA iOS unsigned. Tanda tangani aplikasi dan Share Extension sebelum memasang." \
+            CloudVaultFork-unsigned.ipa SHA256SUMS.txt
