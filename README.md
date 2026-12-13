@@ -582,3 +582,11 @@ Belum dipasang, butuh keputusan atau pertimbangan lebih lanjut:
   Packing greedy dengan backfill menjaga grid selalu rapat tanpa sel
   kosong, urutan tanggal dan header tanggal tidak berubah, dan pilihan
   Kotak, jumlah kolom, serta jarak tetap tersimpan seperti sebelumnya.
+
+## iOS 1.8.9 (24)
+
+- Perpustakaan memakai grid persegi 5 kolom dengan jarak 1 pt pada instalasi baru. Pilihan tersimpan tetap dipakai. Gunakan menu di sebelah Pilih untuk mengganti tata letak atau membuka File, Transfer, dan Pengaturan.
+- Koleksi menampilkan memori per hari, favorit, 100 item terbaru, peta, album dan Baru Dihapus. Ketuk kartu untuk melihat isinya. Pencarian mencakup nama, perangkat, tempat, format dan kategori.
+- Ketuk Pilih lalu tandai unggahan selesai. Pindahkan menyembunyikan item dari galeri, peta dan File. Penghapusan unggahan yang belum selesai tetap merupakan pembatalan langsung.
+- Koleksi → Baru Dihapus menyediakan pilihan satu atau banyak item, pemulihan dan hapus permanen. Setelah 30 hari, entri dan cache lokal dibersihkan saat aplikasi dibuka atau aktif lagi. Tindakan ini tidak menghapus foto di perangkat atau pesan Telegram. Hapus Permanen juga meminta bot menghapus pesan, yang bisa gagal untuk pesan lama. Versi indeks terdahulu tetap dapat memuat referensi lama. Status sampah hanya dikenali oleh iOS 1.8.9 atau lebih baru.
+- Validasi perangkat: uji pemulihan setelah buka ulang, Live Photo, berkas di folder, scrolling, pinch, mode Mosaik dan navigasi kembali dari Transfer. Pengujian otomatis memeriksa batas retensi dan penempatan 5.000 sel pada 2–6 kolom.

@@ -58,6 +58,7 @@ struct VaultItem: Identifiable, Codable, Equatable {
     // Field baru v1.2.0, optional agar JSON lama tetap ter-decode.
     var folderId: UUID?
     var isStarred: Bool?
+    var deletedAt: Date?
     // Field baru v1.3.0: asal item, "gallery" atau "files". Optional agar
     // JSON lama tetap ter-decode; dimigrasi saat indeks dimuat.
     var origin: String?

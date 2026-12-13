@@ -30,6 +30,7 @@ struct CloudVaultForkApp: App {
 struct RootView: View {
     @EnvironmentObject var store: Store
     @Environment(\.scenePhase) private var scenePhase
+    @State private var tab = 0
     @State private var isLocked = false
     @State private var isAuthenticating = false
     @State private var lockMessage: String?
@@ -38,17 +39,18 @@ struct RootView: View {
         ZStack {
             Group {
                 if store.isConnected {
-                    TabView {
-                        GalleryView()
-                            .tabItem { Label("Galeri", systemImage: "photo.on.rectangle.angled") }
+                    TabView(selection: $tab) {
+                        GalleryView(tab: $tab)
+                            .toolbar(.hidden, for: .tabBar)
+                            .tabItem { Label("Galeri", systemImage: "photo.on.rectangle.angled") }.tag(0)
                         FileManagerView()
-                            .tabItem { Label("File", systemImage: "folder") }
+                            .tabItem { Label("File", systemImage: "folder") }.tag(1)
                         TransferView()
-                            .tabItem { Label("Transfer", systemImage: "arrow.up.arrow.down.circle") }
+                            .tabItem { Label("Transfer", systemImage: "arrow.up.arrow.down.circle") }.tag(2)
                             .badge(store.waitingCount + store.activeDownloadCount
                                    + store.failedDownloadCount)
                         SettingsView()
-                            .tabItem { Label("Pengaturan", systemImage: "gearshape") }
+                            .tabItem { Label("Pengaturan", systemImage: "gearshape") }.tag(3)
                     }
                 } else {
                     SetupView()

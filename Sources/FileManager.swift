@@ -92,7 +92,7 @@ struct FolderContentView: View {
     }
 
     private var visibleItems: [VaultItem] {
-        var result = store.items.filter { $0.isFilesOrigin }.filter { item in
+        var result = store.items.filter { $0.deletedAt == nil && $0.isFilesOrigin }.filter { item in
             if starredOnly {
                 return item.isStarred ?? false
             }
@@ -249,26 +249,20 @@ struct FolderContentView: View {
                                 set: { if !$0 { deleteItem = nil } }
                             ),
                             titleVisibility: .visible) {
-            Button("Hapus dari Telegram dan daftar", role: .destructive) {
-                if let deleteItem {
+            Button(deleteItem?.status == .done ? "Pindahkan ke Baru Dihapus" : "Batalkan dan hapus unggahan", role: .destructive) {
+                if let item = deleteItem {
                     Task {
                         do {
-                            if try await store.delete(deleteItem) {
-                                store.statusMessage = "Dihapus dari app. Beberapa pesan di channel tidak bisa dihapus bot karena sudah lebih dari 48 jam."
-                            }
-                        }
-                        catch { store.statusMessage = "Gagal menghapus: \(safeErrorText(error))" }
+                            if item.status == .done { try store.setTrashed([item.id], trash: true) }
+                            else { _ = try await store.delete(item) }
+                        } catch { store.statusMessage = safeErrorText(error) }
                     }
                 }
                 deleteItem = nil
             }
             Button("Batal", role: .cancel) { deleteItem = nil }
         } message: {
-            if let deleteItem, deleteItem.likelyTooOldToDelete {
-                Text("File ini diunggah lebih dari 48 jam lalu. Pesannya di channel kemungkinan besar tidak bisa dihapus bot dan hanya akan dihapus dari daftar app. File tetap ada di channel dan bisa dihapus manual dari Telegram.")
-            } else {
-                Text("Semua pesan file ini di channel Telegram, termasuk potongan chunk-nya, dan indeks lokalnya dihapus.")
-            }
+            Text(deleteItem?.status == .done ? "Pulihkan selama 30 hari di Galeri → Koleksi → Baru Dihapus. Pesan Telegram tetap ada." : "Unggahan belum selesai. Pembatalan ini tidak dapat dipulihkan.")
         }
         .confirmationDialog("Hapus folder ini?",
                             isPresented: Binding(
@@ -467,7 +461,7 @@ struct FolderContentView: View {
     // MARK: Baris dan kartu
 
     private func folderItemCount(_ folder: VaultFolder) -> Int {
-        store.items.filter { $0.isFilesOrigin && $0.folderId == folder.id }.count
+        store.items.filter { $0.deletedAt == nil && $0.isFilesOrigin && $0.folderId == folder.id }.count
     }
 
     private func folderRow(_ folder: VaultFolder) -> some View {

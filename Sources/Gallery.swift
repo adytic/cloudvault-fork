@@ -91,7 +91,10 @@ struct ThumbnailView: View {
         // menunjuk file hilang atau rusak diabaikan dan diregenerasi.
         if let name = live.thumbnailName {
             let url = LocalFiles.thumbsDir.appendingPathComponent(name)
-            if let loaded = UIImage(contentsOfFile: url.path) {
+            if let loaded = await Task.detached(priority: .utility, operation: {
+                UIImage(contentsOfFile: url.path)?.preparingForDisplay()
+            }).value {
+                guard !Task.isCancelled else { return }
                 adopt(loaded, for: live, saveToDisk: false)
                 return
             }
@@ -278,18 +281,6 @@ final class VideoPlaybackMonitor: ObservableObject {
 
 // MARK: - Gallery
 
-private struct DayGroup: Identifiable {
-    let id: String
-    let title: String
-    let items: [VaultItem]
-}
-
-private struct MonthGroup: Identifiable {
-    let id: String
-    let title: String
-    let days: [DayGroup]
-}
-
 private enum GalleryFilter: String, CaseIterable {
     case all = "Semua"
     case photo = "Foto"
@@ -298,133 +289,255 @@ private enum GalleryFilter: String, CaseIterable {
 
 struct GalleryView: View {
     @EnvironmentObject var store: Store
+    @Binding var tab: Int
     @State private var searchText = ""
     @State private var filter: GalleryFilter = .all
     @State private var selectedId: UUID?
     @State private var showStack = false
     @State private var stackItems: [VaultItem] = []
+    @State private var collections = false
+    @State private var searching = false
+    @State private var selecting = false
+    @State private var selected: Set<UUID> = []
+    @State private var confirmTrash = false
+    @State private var showTrash = false
+    @State private var mapFocus: VaultItem?
+    @State private var album: PhotoGroup?
+    @State private var galleryItems: [VaultItem] = []
+    @State private var filtered: [VaultItem] = []
+    @State private var tiles: [GalleryEntry] = []
+    @State private var blocks: [Block] = []
+    @FocusState private var focused: Bool
 
-    private var galleryItems: [VaultItem] {
-        store.items.filter { $0.isGalleryOrigin }
+    private struct Block: Identifiable {
+        let id: UUID
+        let entries: [GalleryEntry]
+        let layout: PackedGrid
     }
 
-    private var filtered: [VaultItem] {
-        galleryItems
-            .filter { item in
-                switch filter {
-                case .all: return true
-                case .photo: return item.kind == .photo
-                case .video: return item.kind == .video
-                }
-            }
-                        .filter { item in
-                guard !searchText.isEmpty else { return true }
-                let haystacks = [item.fileName,
-                                 item.metadata?.deviceName ?? "",
-                                 item.metadata?.placeName ?? "",
-                                 item.metadata?.formatName ?? "",
-                                 item.category]
-                return haystacks.contains { $0.localizedCaseInsensitiveContains(searchText) }
-            }
-            .sorted { $0.createdAt > $1.createdAt }
+    private var title: String {
+        if selecting { return "\(selected.count) dipilih" }
+        if collections { return "Koleksi" }
+        return album?.title ?? (searching ? "Cari" : "Perpustakaan")
     }
 
-    private var monthGroups: [MonthGroup] {
-        let calendar = Calendar.current
-        let monthFormatter = DateFormatter()
-        monthFormatter.locale = Locale(identifier: "id_ID")
-        monthFormatter.dateFormat = "MMMM yyyy"
-        let dayFormatter = DateFormatter()
-        dayFormatter.locale = Locale(identifier: "id_ID")
-        dayFormatter.dateFormat = "EEEE, d MMMM yyyy"
+    private var queryID: String {
+        "\(store.galleryRevision)/\(store.gridColumns)/\(store.gridLayoutMosaic)/\(store.burstStackingEnabled)/\(filter.rawValue)/\(album?.id ?? "")/\(searchText)"
+    }
 
-        var months: [String: [String: [VaultItem]]] = [:]
-        var monthDates: [String: Date] = [:]
-        var dayDates: [String: Date] = [:]
-        for item in filtered {
-            let monthKey = calendar.dateComponents([.year, .month], from: item.createdAt)
-            let monthId = "\(monthKey.year ?? 0)-\(monthKey.month ?? 0)"
-            let day = calendar.startOfDay(for: item.createdAt)
-            let dayId = "\(day.timeIntervalSince1970)"
-            months[monthId, default: [:]][dayId, default: []].append(item)
-            monthDates[monthId] = item.createdAt
-            dayDates[dayId] = day
+    // Transfer progress updates redraw the header, but never rebuild the full grid.
+    private func reload() async {
+        if !galleryItems.isEmpty {
+            try? await Task.sleep(for: .milliseconds(searchText.isEmpty ? 45 : 150))
         }
-        return months.keys
-            .sorted { (monthDates[$0] ?? .distantPast) > (monthDates[$1] ?? .distantPast) }
-            .map { monthId in
-                let days = (months[monthId] ?? [:]).keys
-                    .sorted { (dayDates[$0] ?? .distantPast) > (dayDates[$1] ?? .distantPast) }
-                    .map { dayId -> DayGroup in
-                        let day = dayDates[dayId] ?? Date()
-                        let title: String
-                        if calendar.isDateInToday(day) {
-                            title = "Hari ini"
-                        } else if calendar.isDateInYesterday(day) {
-                            title = "Kemarin"
-                        } else {
-                            title = dayFormatter.string(from: day)
-                        }
-                        return DayGroup(id: dayId, title: title,
-                                        items: months[monthId]?[dayId] ?? [])
-                    }
-                return MonthGroup(id: monthId,
-                                  title: monthFormatter.string(from: monthDates[monthId] ?? Date()),
-                                  days: days)
+        guard !Task.isCancelled else { return }
+        let source = store.items
+        let group = album
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let kind = filter
+        let stack = store.burstStackingEnabled && !selecting
+        let mosaic = store.gridLayoutMosaic
+        let columns = store.gridColumns
+        let worker = Task.detached(priority: .userInitiated) {
+            let photos = source.filter { $0.isGalleryOrigin && $0.deletedAt == nil }
+                .sorted { $0.createdAt > $1.createdAt }
+            let members = group.map { Set($0.items.map(\.id)) }
+            var result = photos.filter { item in
+                if let members, !members.contains(item.id) { return false }
+                if group?.id == "favorites" && item.isStarred != true { return false }
+                if kind == .photo && item.kind != .photo { return false }
+                if kind == .video && item.kind != .video { return false }
+                if query.isEmpty { return true }
+                let fields = [item.fileName, item.metadata?.deviceName ?? "", item.metadata?.placeName ?? "",
+                              item.metadata?.formatName ?? "", item.category]
+                return fields.contains { $0.localizedCaseInsensitiveContains(query) }
             }
+            if group?.id == "recent" { result.sort { $0.addedAt > $1.addedAt } }
+            let list = Self.entries(for: result, stacking: stack)
+            var packed: [Block] = []
+            if mosaic {
+                let size = columns * 16
+                for start in stride(from: 0, to: list.count, by: size) {
+                    if Task.isCancelled { break }
+                    let part = Array(list[start..<min(list.count, start + size)])
+                    let layout = PackedGrid(columns: columns, spans: Self.heroSpans(for: part))
+                    packed.append(Block(id: part[0].id, entries: part, layout: layout))
+                }
+            }
+            return (photos, result, list, packed)
+        }
+        let result = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+        guard !Task.isCancelled else { return }
+        galleryItems = result.0
+        filtered = result.1
+        tiles = result.2
+        blocks = result.3
+        if selecting { selected.formIntersection(filtered.map(\.id)) }
     }
 
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                if store.hasActiveTransfers {
-                    UploadStatusCard(compact: true)
-                        .padding(.horizontal)
-                        .padding(.top, 8)
-                }
+    private func switchPage(_ showCollections: Bool, search: Bool = false) {
+        collections = showCollections
+        album = nil
+        searchText = ""
+        searching = search
+        filter = .all
+        focused = search
+        selecting = false
+        selected = []
+    }
+
+    private var tools: some View {
+        Menu {
+            if !collections {
                 Picker("Filter", selection: $filter) {
                     ForEach(GalleryFilter.allCases, id: \.self) { option in
                         Text(option.rawValue).tag(option)
                     }
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .padding(.vertical, 8)
+                Menu("Tata letak") {
+                    Button("Kotak") { store.setGridLayoutMosaic(false) }
+                    Button("Mosaik") { store.setGridLayoutMosaic(true) }
+                    Section("Kolom") {
+                        ForEach(2...6, id: \.self) { n in
+                            Button("\(n) kolom") { store.setGridColumns(n) }
+                        }
+                    }
+                    Section("Jarak") {
+                        ForEach([1, 2, 4], id: \.self) { n in
+                            Button("\(n) pt") { store.setGridSpacing(CGFloat(n)) }
+                        }
+                    }
+                }
+            }
+            Section("CloudVault") {
+                Button("File", systemImage: "folder") { tab = 1 }
+                Button("Transfer", systemImage: "arrow.up.arrow.down.circle") { tab = 2 }
+                Button("Pengaturan", systemImage: "gearshape") { tab = 3 }
+                Button("Baru Dihapus", systemImage: "trash") { showTrash = true }
+            }
+        } label: {
+            Image(systemName: collections ? "ellipsis" : "line.3.horizontal.decrease")
+                .font(.headline).frame(width: 44, height: 44).cloudVaultLiquidGlass(in: Circle())
+        }.accessibilityLabel("Menu CloudVault")
+    }
 
-                if filtered.isEmpty {
+    private var header: some View {
+        VStack(spacing: 9) {
+            HStack(spacing: 8) {
+                if album != nil && !selecting {
+                    Button { switchPage(true) } label: {
+                        Image(systemName: "chevron.left").frame(width: 36, height: 44)
+                    }.accessibilityLabel("Kembali ke Koleksi")
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.54)
+                    if store.hasActiveTransfers {
+                        Button { tab = 2 } label: {
+                            Label("Transfer aktif", systemImage: "icloud.and.arrow.up")
+                        }.font(.subheadline.bold())
+                    } else {
+                        Text("\(collections ? galleryItems.count : filtered.count) Item")
+                            .font(.subheadline.bold()).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                if !selecting { tools }
+                if collections {
+                    Button { tab = 3 } label: {
+                        Image(systemName: "person.crop.circle.fill").font(.title)
+                            .frame(width: 44, height: 44).cloudVaultLiquidGlass(in: Circle())
+                    }.accessibilityLabel("Pengaturan")
+                } else {
+                    Button(selecting ? "Batal" : "Pilih") { selecting.toggle(); selected = [] }
+                        .font(.subheadline.bold()).padding(.horizontal, 15).frame(height: 44)
+                        .cloudVaultLiquidGlass(in: Capsule())
+                }
+            }
+            if searching {
+                HStack {
+                    Image(systemName: "magnifyingglass")
+                    TextField("Nama, perangkat, atau tempat", text: $searchText)
+                        .focused($focused).onAppear { focused = true }
+                    Button("Tutup") { switchPage(false) }
+                }.padding(12).background(.thinMaterial, in: Capsule())
+            }
+        }
+        .padding(.horizontal, 15).padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+    }
+
+    private func pageButton(_ text: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.title3)
+                Text(text).font(.caption2.bold()).lineLimit(1).minimumScaleFactor(0.75)
+            }.frame(maxWidth: .infinity).frame(height: 50)
+                .foregroundStyle(active ? Color.blue : Color.primary)
+                .background(active ? Color.black.opacity(0.48) : .clear, in: Capsule())
+        }
+    }
+
+    private var dock: some View {
+        HStack(spacing: 4) {
+            if selecting {
+                Text("\(selected.count) dipilih").padding(.leading, 14)
+                Spacer()
+                Button(role: .destructive) { confirmTrash = true } label: { Label("Pindahkan", systemImage: "trash").foregroundStyle(.red) }
+                    .padding(.trailing, 12).disabled(selected.isEmpty)
+            } else {
+                HStack(spacing: 0) {
+                    pageButton("Perpustakaan", icon: "photo.on.rectangle.fill", active: !collections && album == nil && !searching) { switchPage(false) }
+                    pageButton("Koleksi", icon: "rectangle.stack.fill", active: collections || album != nil) { switchPage(true) }
+                }
+                .padding(4).frame(maxWidth: 225).cloudVaultLiquidGlass(in: Capsule())
+                Spacer(minLength: 8)
+                Button { switchPage(false, search: true) } label: {
+                    Image(systemName: "magnifyingglass").font(.title2.bold())
+                        .frame(width: 58, height: 58).cloudVaultLiquidGlass(in: Circle())
+                }.accessibilityLabel("Cari")
+            }
+        }
+        .frame(height: 58)
+        .background { if selecting { Capsule().fill(.regularMaterial) } }
+        .padding(.horizontal, 19).padding(.bottom, 8)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack(alignment: .bottom) {
+                if collections {
+                    PhotoCollections(photos: galleryItems, open: { group in
+                        album = group
+                        collections = false
+                    }, showMap: { mapFocus = $0 }, trash: { showTrash = true })
+                } else if filtered.isEmpty {
                     emptyState
                 } else {
                     grid
                 }
+                dock
             }
-            .navigationTitle("Galeri")
-            .searchable(text: $searchText, prompt: "Cari nama file, perangkat, atau tempat")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Section("Kolom") {
-                            Button("Lebih sedikit (\(store.gridColumns) kolom)") {
-                                store.setGridColumns(store.gridColumns - 1)
-                            }
-                            Button("Lebih banyak (\(store.gridColumns) kolom)") {
-                                store.setGridColumns(store.gridColumns + 1)
-                            }
-                        }
-                        Section("Jarak antar foto") {
-                            Button("Rapat (1 pt)") { store.setGridSpacing(1) }
-                            Button("Standar (2 pt)") { store.setGridSpacing(2) }
-                            Button("Longgar (4 pt)") { store.setGridSpacing(4) }
-                        }
-                        Section("Tata letak") {
-                            Button("Kotak") { store.setGridLayoutMosaic(false) }
-                            Button("Mosaik") { store.setGridLayoutMosaic(true) }
-                        }
-                    } label: {
-                        Image(systemName: "square.grid.3x3")
-                    }
-                    .accessibilityLabel("Atur grid galeri")
+            .safeAreaInset(edge: .top, spacing: 0) { header }
+            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(.hidden, for: .tabBar)
+            .buttonStyle(.plain)
+            .task(id: queryID + (selecting ? "/select" : "/browse")) { await reload() }
+            .sheet(isPresented: $showTrash) { RecentlyDeletedView() }
+            .fullScreenCover(item: $mapFocus) { focus in
+                FullMapView(allItems: galleryItems, focusItem: focus) { item in
+                    mapFocus = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { selectedId = item.id }
                 }
             }
+            .confirmationDialog("Pindahkan \(selected.count) item ke Baru Dihapus?", isPresented: $confirmTrash, titleVisibility: .visible) {
+                Button("Pindahkan", role: .destructive) {
+                    do {
+                        try store.setTrashed(selected, trash: true)
+                        selecting = false
+                        selected = []
+                    } catch { store.statusMessage = safeErrorText(error) }
+                }
+                Button("Batal", role: .cancel) {}
+            } message: { Text("Pulihkan selama 30 hari di Koleksi. Foto asli dan pesan Telegram tetap ada.") }
             .fullScreenCover(isPresented: Binding(
                 get: { selectedId != nil },
                 set: { if !$0 { selectedId = nil } }
@@ -483,7 +596,7 @@ struct GalleryView: View {
             Text(galleryItems.isEmpty ? "Belum ada cadangan" : "Tidak ada hasil")
                 .font(.headline)
             Text(galleryItems.isEmpty
-                 ? "Aktifkan upload otomatis atau upload manual dari tab Transfer. Foto dan video yang terbackup akan tampil di sini, dikelompokkan per tanggal."
+                 ? "Aktifkan upload otomatis atau upload manual dari menu Transfer. Foto dan video yang terbackup akan tampil di sini."
                  : "Coba kata kunci atau filter lain.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -496,30 +609,23 @@ struct GalleryView: View {
 
     private var grid: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 16) {
-                ForEach(monthGroups) { month in
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text(month.title)
-                            .font(.title3.weight(.bold))
-                            .padding(.horizontal)
-                        ForEach(month.days) { day in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(day.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal)
-                                dayGrid(day.items)
-                            }
+            if store.gridLayoutMosaic {
+                LazyVStack(spacing: store.gridSpacing) {
+                    ForEach(blocks) { block in
+                        MosaicLayout(columns: store.gridColumns, spacing: store.gridSpacing, packed: block.layout) {
+                            ForEach(block.entries) { entry in entryCell(entry, square: false) }
                         }
                     }
-                }
-                Text("Gallery hanya menampilkan item yang diupload dari app ini di perangkat ini. Bot API tidak bisa membaca riwayat channel, jadi file yang dikirim manual ke channel tidak muncul di sini.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding()
+                }.padding(.bottom, 90)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: store.gridSpacing),
+                                         count: store.gridColumns), spacing: store.gridSpacing) {
+                    ForEach(tiles) { entry in entryCell(entry, square: true) }
+                }.padding(.bottom, 90)
             }
-            .padding(.vertical, 8)
         }
+        .scrollDismissesKeyboard(.immediately)
+        .id(album?.id ?? "library")
         .gesture(
             MagnificationGesture()
                 .onEnded { value in
@@ -541,8 +647,8 @@ struct GalleryView: View {
         var isStack: Bool { items.count > 1 }
     }
 
-    private func entries(for items: [VaultItem]) -> [GalleryEntry] {
-        guard store.burstStackingEnabled else {
+    nonisolated private static func entries(for items: [VaultItem], stacking: Bool) -> [GalleryEntry] {
+        guard stacking else {
             return items.map { GalleryEntry(id: $0.id, items: [$0]) }
         }
         var result: [GalleryEntry] = []
@@ -575,7 +681,7 @@ struct GalleryView: View {
     // dan koordinat GPS yang sama (dibulatkan ke 3 desimal, sekitar 100 m).
     // Item yang sudah terbackup tidak berubah: pengelompokan ini hanya
     // tampilan, tiap foto tetap item dan file Telegram terpisah.
-    private static func burstMatches(_ a: VaultItem, _ b: VaultItem) -> Bool {
+    nonisolated private static func burstMatches(_ a: VaultItem, _ b: VaultItem) -> Bool {
         if let keyA = a.burstKey, let keyB = b.burstKey, !keyA.isEmpty {
             return keyA == keyB
         }
@@ -596,9 +702,8 @@ struct GalleryView: View {
     // Tangkapan layar dan tumpukan burst tidak pernah jadi hero, dan item
     // landscape tetap sel kecil 1x1. Hero 2 kolom x 2 baris, atau 2x3 bila
     // rasionya sangat tinggi (di atas 1,8) seperti video portrait di
-    // referensi. Pemilihan dilakukan per kelompok tanggal agar hero tidak
-    // memecah header tanggal, dan urutan item tidak berubah.
-    private func heroSpans(for list: [GalleryEntry]) -> [(colSpan: Int, rowSpan: Int)] {
+    // referensi. Tiap blok dimuat saat mendekati layar.
+    nonisolated private static func heroSpans(for list: [GalleryEntry]) -> [(colSpan: Int, rowSpan: Int)] {
         var spans = Array(repeating: (colSpan: 1, rowSpan: 1), count: list.count)
         guard list.count >= 6 else { return spans }
         var sinceHero = 5
@@ -644,7 +749,7 @@ struct GalleryView: View {
         return spans
     }
 
-    private func heroScore(for entry: GalleryEntry) -> Double {
+    nonisolated private static func heroScore(for entry: GalleryEntry) -> Double {
         // Tumpukan burst membuka sheet isi, jadi tidak dijadikan hero.
         guard !entry.isStack else { return 0 }
         let item = entry.representative
@@ -660,117 +765,24 @@ struct GalleryView: View {
         return score
     }
 
-    private struct MosaicPlacement {
-        let entry: GalleryEntry
-        let col: Int
-        let row: Int
-        let colSpan: Int
-        let rowSpan: Int
-    }
-
     private struct MosaicLayout: Layout {
-        let entries: [GalleryEntry]
         let columns: Int
         let spacing: CGFloat
-        let spans: [(colSpan: Int, rowSpan: Int)]
+        let packed: PackedGrid
 
-        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews,
-                          cache: inout ()) -> CGSize {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
             let width = proposal.width ?? 0
-            let unit = unitWidth(for: width)
-            let rows = placementRows()
-            let height = CGFloat(rows) * unit + spacing * CGFloat(max(rows - 1, 0))
-            return CGSize(width: width, height: height)
+            let step = (width + spacing) / CGFloat(columns)
+            return CGSize(width: width, height: max(0, step * CGFloat(packed.rows) - spacing))
         }
 
-        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize,
-                           subviews: Subviews, cache: inout ()) {
-            let unit = unitWidth(for: bounds.width)
-            let (placements, _) = placements()
-            for (index, subview) in subviews.enumerated() {
-                guard index < placements.count else { continue }
-                let placement = placements[index]
-                let width = unit * CGFloat(placement.colSpan)
-                    + spacing * CGFloat(placement.colSpan - 1)
-                let height = unit * CGFloat(placement.rowSpan)
-                    + spacing * CGFloat(placement.rowSpan - 1)
-                let x = bounds.minX + CGFloat(placement.col) * (unit + spacing)
-                let y = bounds.minY + CGFloat(placement.row) * (unit + spacing)
-                subview.place(at: CGPoint(x: x, y: y),
-                              proposal: ProposedViewSize(width: width, height: height))
-            }
-        }
-
-        private func unitWidth(for width: CGFloat) -> CGFloat {
-            guard columns > 0 else { return width }
-            return (width - spacing * CGFloat(columns - 1)) / CGFloat(columns)
-        }
-
-        private func placementRows() -> Int {
-            placements().1
-        }
-
-        private func placements() -> ([MosaicPlacement], Int) {
-            var occupied = Set<String>()
-            var placements: [MosaicPlacement] = []
-            var maxRow = 0
-            for (index, entry) in entries.enumerated() {
-                let span = index < spans.count ? spans[index] : (colSpan: 1, rowSpan: 1)
-                let colSpan = min(span.colSpan, columns)
-                let rowSpan = span.rowSpan
-                var row = 0
-                var placed: MosaicPlacement?
-                while placed == nil {
-                    for col in 0...(columns - colSpan) {
-                        let free = (0..<rowSpan).allSatisfy { dr in
-                            (0..<colSpan).allSatisfy { dc in
-                                !occupied.contains("\(row + dr),\(col + dc)")
-                            }
-                        }
-                        if free {
-                            placed = MosaicPlacement(entry: entry, col: col, row: row,
-                                                      colSpan: colSpan, rowSpan: rowSpan)
-                            break
-                        }
-                    }
-                    row += 1
-                }
-                guard let placed else { continue }
-                for dr in 0..<rowSpan {
-                    for dc in 0..<colSpan {
-                        occupied.insert("\(placed.row + dr),\(placed.col + dc)")
-                    }
-                }
-                placements.append(placed)
-                maxRow = max(maxRow, placed.row + rowSpan)
-            }
-            return (placements, maxRow)
-        }
-    }
-
-    @ViewBuilder
-    private func dayGrid(_ items: [VaultItem]) -> some View {
-        let list = entries(for: items)
-        if store.gridLayoutMosaic {
-            MosaicLayout(
-                entries: list,
-                columns: store.gridColumns,
-                spacing: store.gridSpacing,
-                spans: heroSpans(for: list)
-            ) {
-                ForEach(list) { entry in
-                    entryCell(entry, square: false)
-                }
-            }
-        } else {
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: store.gridSpacing),
-                               count: store.gridColumns),
-                spacing: store.gridSpacing
-            ) {
-                ForEach(list) { entry in
-                    entryCell(entry, square: true)
-                }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            let step = (bounds.width + spacing) / CGFloat(columns)
+            for (view, cell) in zip(subviews, packed.cells) {
+                view.place(at: CGPoint(x: bounds.minX + CGFloat(cell.x) * step,
+                                       y: bounds.minY + CGFloat(cell.y) * step),
+                           proposal: ProposedViewSize(width: max(0, CGFloat(cell.width) * step - spacing),
+                                                      height: max(0, CGFloat(cell.height) * step - spacing)))
             }
         }
     }
@@ -778,7 +790,13 @@ struct GalleryView: View {
     private func entryCell(_ entry: GalleryEntry, square: Bool) -> some View {
         let item = entry.representative
         return Button {
-            if entry.isStack {
+            if selecting {
+                guard item.status == .done else {
+                    store.statusMessage = "Tunggu sampai unggahan selesai."
+                    return
+                }
+                if !selected.insert(item.id).inserted { selected.remove(item.id) }
+            } else if entry.isStack {
                 stackItems = entry.items
                 showStack = true
             } else {
@@ -788,6 +806,12 @@ struct GalleryView: View {
             cellContent(item, square: square, stackCount: entry.isStack ? entry.items.count : nil)
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .bottomTrailing) {
+            if selecting && item.status == .done {
+                Image(systemName: selected.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                    .font(.title3).foregroundStyle(.white, .blue).shadow(radius: 2).padding(4)
+            }
+        }
         .accessibilityLabel(entry.isStack
             ? "Tumpukan burst, \(entry.items.count) foto, \(item.fileName)"
             : "\(item.fileName), \(item.kind.label), \(item.status.label)")
@@ -977,7 +1001,7 @@ struct ViewerView: View {
         .fullScreenCover(isPresented: $showFullMap) {
             if let focusId = fullMapFocusId,
                let focus = store.item(id: focusId) ?? displayItems.first(where: { $0.id == focusId }) {
-                FullMapView(allItems: store.items, focusItem: focus) { selected in
+                FullMapView(allItems: store.items.filter { $0.deletedAt == nil }, focusItem: focus) { selected in
                     showFullMap = false
                     if displayItems.contains(selected) {
                         currentId = selected.id
@@ -1086,16 +1110,12 @@ struct ViewerPage: View {
         .confirmationDialog("Hapus item ini?",
                             isPresented: $showDeleteConfirm,
                             titleVisibility: .visible) {
-            Button("Hapus dari Telegram dan gallery", role: .destructive) {
+            Button(liveItem.status == .done ? "Pindahkan ke Baru Dihapus" : "Batalkan dan hapus unggahan", role: .destructive) {
                 Task { await deleteItem() }
             }
             Button("Batal", role: .cancel) {}
         } message: {
-            if item.likelyTooOldToDelete {
-                Text("Item ini diunggah lebih dari 48 jam lalu. Pesannya di channel kemungkinan besar tidak bisa dihapus bot dan hanya akan dihapus dari daftar app. File tetap ada di channel dan bisa dihapus manual dari Telegram.")
-            } else {
-                Text("Pesan file ini di channel Telegram dan indeks lokalnya dihapus. Foto asli di galeri perangkat tidak ikut terhapus.")
-            }
+            Text(liveItem.status == .done ? "Pulihkan selama 30 hari di Koleksi. Foto asli dan pesan Telegram tetap ada." : "Pembatalan unggahan belum selesai tidak dapat dipulihkan.")
         }
         .sheet(isPresented: $showInfo) { infoSheet }
         .sheet(isPresented: Binding(
@@ -2131,6 +2151,11 @@ struct ViewerPage: View {
         isBusy = true
         defer { isBusy = false }
         do {
+            if liveItem.status == .done {
+                try store.setTrashed([liveItem.id], trash: true)
+                onDeleted()
+                return
+            }
             let leftChannelMessages = try await store.delete(liveItem)
             if leftChannelMessages {
                 // Pesan ditampilkan di alert tingkat app, karena viewer

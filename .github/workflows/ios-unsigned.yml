@@ -2,7 +2,7 @@ name: iOS unsigned IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, ios/index-backup-ipa]
+    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9]
     tags: ['ios-v*']
     paths:
       - 'Sources/**'
@@ -27,6 +27,10 @@ jobs:
         run: |
           swiftc Sources/IndexCipher.swift Tests/IndexCipherTests.swift -o "$RUNNER_TEMP/check-index"
           "$RUNNER_TEMP/check-index"
+      - name: Check grid packing and trash lifetime
+        run: |
+          swiftc Sources/GalleryRules.swift Tests/GalleryRulesTests.swift -o "$RUNNER_TEMP/gallery-tests"
+          "$RUNNER_TEMP/gallery-tests"
       - name: Generate project and build for iPhone
         run: |
           set -euo pipefail
@@ -56,11 +60,7 @@ jobs:
             SHA256SUMS.txt
           if-no-files-found: error
   release:
-    if: >-
-      github.event_name == 'push' &&
-      (startsWith(github.ref, 'refs/tags/ios-v') ||
-      (github.ref == 'refs/heads/ios/index-backup-ipa' &&
-       github.event.before == 'f78e43877ef4d99cc711aecc749fab0235812535'))
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/ios-v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -75,14 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum -c SHA256SUMS.txt
-          if [[ "$GITHUB_REF_TYPE" == "branch" ]]; then
-            gh release create ios-v1.8.8 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "CloudVault Fork iOS 1.8.8 (23)" \
-              --notes "Cadangan indeks terenkripsi, rotasi versi dan pemulihan melalui Telegram. Simpan kunci pemulihan secara terpisah. IPA unsigned, tanda tangani aplikasi dan Share Extension sebelum memasang." \
-              CloudVaultFork-unsigned.ipa SHA256SUMS.txt
-          else
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --title "CloudVault Fork $GITHUB_REF_NAME" \
-              --notes "IPA iOS unsigned. Tanda tangani aplikasi dan Share Extension sebelum memasang." \
-              CloudVaultFork-unsigned.ipa SHA256SUMS.txt
-          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "CloudVault Fork $GITHUB_REF_NAME" \
+            --notes "IPA iOS unsigned. Tanda tangani aplikasi dan Share Extension sebelum memasang." \
+            CloudVaultFork-unsigned.ipa SHA256SUMS.txt

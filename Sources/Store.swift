@@ -13,8 +13,9 @@ final class Store: ObservableObject {
     private var foldersLoadFailed = false
 
     @Published var items: [VaultItem] = [] {
-        didSet { refreshStats() }
+        didSet { refreshStats(); galleryRevision &+= 1 }
     }
+    private(set) var galleryRevision = 0
     // Statistik antrean dihitung sekali tiap items berubah (satu lintasan),
     // bukan difilter ulang di setiap body SwiftUI.
     private(set) var waitingCount = 0
@@ -54,9 +55,9 @@ final class Store: ObservableObject {
     // layar yang membaca Store ikut diperbarui.
     let transfers = TransferCenter()
     @Published var uploadPaused = false
-    @Published var gridColumns = 4
+    @Published var gridColumns = 5
     // Jarak antar sel grid galeri dalam poin, dan tata letak grid.
-    @Published var gridSpacing: CGFloat = 2
+    @Published var gridSpacing: CGFloat = 1
     @Published var gridLayoutMosaic = false
     // Default mati: foto burst tetap tampil dan terupload satu per satu.
     @Published var burstStackingEnabled = false
@@ -276,8 +277,8 @@ final class Store: ObservableObject {
         wifiOnly = defaults.object(forKey: "wifiOnly") as? Bool ?? true
         includeVideo = defaults.object(forKey: "includeVideo") as? Bool ?? true
         backfillOld = defaults.bool(forKey: "backfillOld")
-        gridColumns = defaults.object(forKey: "gridColumns") as? Int ?? 4
-        gridSpacing = CGFloat(defaults.object(forKey: "gridSpacing") as? Double ?? 2)
+        gridColumns = min(6, max(2, defaults.object(forKey: "gridColumns") as? Int ?? 5))
+        gridSpacing = CGFloat(defaults.object(forKey: "gridSpacing") as? Double ?? 1)
         gridLayoutMosaic = defaults.bool(forKey: "gridLayoutMosaic")
         burstStackingEnabled = defaults.bool(forKey: "burstStackingEnabled")
         channelIsPublic = defaults.bool(forKey: "channelIsPublic")
@@ -296,6 +297,7 @@ final class Store: ObservableObject {
         photoAuth = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         loadIndex()
         loadFolders()
+        expireTrash()
         startNetworkMonitor()
         if autoEnabled && isConnected {
             registerPhotoObserver()
@@ -641,7 +643,9 @@ final class Store: ObservableObject {
 
     func update(_ item: VaultItem) {
         if let index = items.firstIndex(where: { $0.id == item.id }) {
-            items[index] = item
+            var latest = item
+            latest.deletedAt = items[index].deletedAt
+            items[index] = latest
             saveIndex()
         }
     }
@@ -864,6 +868,7 @@ final class Store: ObservableObject {
 
         let fetch = PHAsset.fetchAssets(with: options)
         var known = Set(items.filter { $0.isGalleryOrigin }.compactMap { $0.localIdentifier })
+        known.formUnion(defaults.stringArray(forKey: exclusionsKey) ?? [])
         known.formUnion(sessionExcludedLocalIds)
         var newItems: [VaultItem] = []
         fetch.enumerateObjects { asset, _, _ in
@@ -2678,6 +2683,10 @@ final class Store: ObservableObject {
     // bot karena sudah lebih dari 48 jam; itemnya tetap terhapus lokal.
     @discardableResult
     func delete(_ item: VaultItem) async throws -> Bool {
+        if let current = currentItem(item.id), current.status == .done && current.deletedAt == nil {
+            try setTrashed([item.id], trash: true)
+            return false
+        }
         // Item yang sedang diupload dihapus lewat jalur batal agar transfer
         // berhenti dulu dan potongan yang baru tercatat ikut terhapus.
         // Jalur batal itu sendiri memanggil delete lagi dengan penanda
@@ -2757,10 +2766,87 @@ final class Store: ObservableObject {
                 at: partCacheURL(itemId: item.id, index: part.index + 10000))
         }
         transfers.remove(itemId: item.id)
-        items.removeAll { $0.id == item.id }
-        saveIndex()
+        if item.deletedAt != nil {
+            try commitTrash(items.filter { $0.id != item.id })
+        } else {
+            items.removeAll { $0.id == item.id }
+            saveIndex()
+        }
         return hitTooOldToDelete
     }
+    private var exclusionsKey: String { "deletedAssets-" + channelId }
+
+    private func rememberDeletion(_ removed: [VaultItem]) {
+        var ids = Set(defaults.stringArray(forKey: exclusionsKey) ?? [])
+        ids.formUnion(removed.filter { $0.isGalleryOrigin }.compactMap { $0.localIdentifier })
+        defaults.set(Array(ids), forKey: exclusionsKey)
+    }
+
+    // Write once per batch and publish only after the atomic write succeeds.
+    private func commitTrash(_ next: [VaultItem]) throws {
+        guard !indexLoadFailed else { throw VaultError.message("Indeks tidak terbaca.") }
+        try JSONEncoder().encode(next).write(to: LocalFiles.indexURL,
+                                              options: [.atomic, .completeFileProtection])
+        items = next
+        indexBackup.changed(self)
+    }
+
+    func setTrashed(_ ids: Set<UUID>, trash: Bool) throws {
+        var next = items
+        let now = Date()
+        var count = 0
+        for i in next.indices where ids.contains(next[i].id) {
+            guard next[i].status == .done, (next[i].deletedAt == nil) == trash,
+                  !deletingItemIds.contains(next[i].id) else {
+                throw VaultError.message("Hanya item yang selesai diunggah dan tidak sedang dihapus yang dapat dipindahkan.")
+            }
+            if let date = next[i].deletedAt, TrashPolicy.remaining(date) == 0 {
+                throw VaultError.message("Masa pemulihan sudah habis.")
+            }
+            next[i].deletedAt = trash ? now : nil
+            count += 1
+        }
+        guard count == ids.count, count > 0 else { throw VaultError.message("Pilihan sudah berubah.") }
+        try commitTrash(next)
+    }
+
+    func expireTrash() {
+        let expired = items.filter { item in
+            guard let date = item.deletedAt, item.status == .done else { return false }
+            return TrashPolicy.remaining(date) == 0 && !deletingItemIds.contains(item.id)
+                && downloadTasks[item.id] == nil
+        }
+        guard !expired.isEmpty else { return }
+        let ids = Set(expired.map { $0.id })
+        do {
+            try commitTrash(items.filter { !ids.contains($0.id) })
+            rememberDeletion(expired)
+            transfers.removeMany(itemIds: ids)
+            for item in expired {
+                for name in [item.downloadedName, item.livePhoto?.downloadedName].compactMap({ $0 }) {
+                    if name == (name as NSString).lastPathComponent, name != ".", name != "..", !name.isEmpty {
+                        try? FileManager.default.removeItem(at: LocalFiles.downloadsDir.appendingPathComponent(name))
+                    }
+                }
+                if let name = item.thumbnailName, name == (name as NSString).lastPathComponent,
+                   name != ".", name != "..", !name.isEmpty {
+                    try? FileManager.default.removeItem(at: LocalFiles.thumbsDir.appendingPathComponent(name))
+                }
+            }
+        } catch { statusMessage = "Gagal membersihkan Baru Dihapus." }
+    }
+
+    func purgeTrash(_ id: UUID) async throws -> Bool {
+        guard let item = currentItem(id), item.deletedAt != nil, item.status == .done,
+              api != nil, deletingItemIds.insert(id).inserted else {
+            throw VaultError.message("Item atau bot tidak tersedia.")
+        }
+        defer { deletingItemIds.remove(id) }
+        let retained = try await delete(item)
+        rememberDeletion([item])
+        return retained
+    }
+
     func removeLocalOnly(_ item: VaultItem) {
         downloadTasks[item.id]?.cancel()
         downloadTasks[item.id] = nil
@@ -2798,6 +2884,7 @@ final class Store: ObservableObject {
 
     func onForeground() {
         if indexLoadFailed { loadIndex() }
+        expireTrash()
         importShareInbox()
         refreshPhotoAuth()
         Task { await refreshChannelInfo() }
