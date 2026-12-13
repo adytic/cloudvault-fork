@@ -568,3 +568,15 @@ Belum dipasang, butuh keputusan atau pertimbangan lebih lanjut:
 - Bar viewer menjadi liquid glass: bar atas, pil LIVE, dan toolbar
   bawah memakai glassEffect di iOS 26, dengan fallback material tipis
   bergelap tembus pandang di iOS 17 sampai 25 agar tetap terbaca.
+
+## Versi 1.8.7
+
+- Grid Mosaik kini memakai tata letak Hero ala Google Photos: satu hero
+  per blok (kira-kira satu per 8 sampai 10 item), dipilih dari komposisi
+  bukan acak, yaitu video portrait diutamakan lalu foto portrait dengan
+  rasio tinggi minimal 1,2 dari metadata. Hero menempati 2 kolom x 2
+  baris, atau 2x3 bila rasionya di atas 1,8. Tangkapan layar, tumpukan
+  burst, item landscape, dan item tanpa dimensi tetap sel kotak 1x1.
+  Packing greedy dengan backfill menjaga grid selalu rapat tanpa sel
+  kosong, urutan tanggal dan header tanggal tidak berubah, dan pilihan
+  Kotak, jumlah kolom, serta jarak tetap tersimpan seperti sebelumnya.
