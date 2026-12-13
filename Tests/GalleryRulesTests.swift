@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 @main
 struct GalleryRulesTests {
@@ -47,7 +48,7 @@ struct GalleryRulesTests {
         precondition(timeline.span(in: .start) == nil)
         precondition(timeline.span(in: range) == (start...end))
         precondition(timeline.span(in: GalleryWindow(first: 6, last: 20)) == nil)
-        let pins = [CGPoint.zero, CGPoint(x: 50, y: 10), CGPoint(x: 70, y: 0),
+        let pins = [CGPoint(x: 0, y: 0), CGPoint(x: 50, y: 10), CGPoint(x: 70, y: 0),
                     CGPoint(x: 70, y: 0), CGPoint(x: 0, y: 80)]
         precondition(PinGrouping.groups(points: pins) == [[0,1], [2,3], [4]])
         precondition(PinGrouping.groups(points: []).isEmpty)
