@@ -1,6 +1,9 @@
 import SwiftUI
 
-struct PhotoGroup: Identifiable {
+struct PhotoGroup: Identifiable, Hashable {
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+
     let id: String
     let title: String
     let icon: String
@@ -9,6 +12,7 @@ struct PhotoGroup: Identifiable {
 
 struct PhotoCollections: View {
     @EnvironmentObject private var store: Store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let photos: [VaultItem]
     let open: (PhotoGroup) -> Void
     let showMap: (VaultItem) -> Void
@@ -62,7 +66,7 @@ struct PhotoCollections: View {
                         .padding().background(.thinMaterial, in: RoundedRectangle(cornerRadius: 18))
                     }
                 }.padding(.horizontal)
-            }.padding(.vertical, 14).padding(.bottom, 98)
+            }.padding(.vertical, 14)
         }
         .onAppear { rebuild() }
         .onChange(of: photos) { _, _ in rebuild() }
@@ -72,14 +76,15 @@ struct PhotoCollections: View {
     private func row(_ title: String, _ groups: [PhotoGroup], hero: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
-                withAnimation(.snappy) {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) {
                     if !collapsed.insert(title).inserted { collapsed.remove(title) }
                 }
             } label: {
                 HStack {
                     Text(title).font(.title2.bold()).foregroundStyle(.primary)
                     Spacer()
-                    Image(systemName: collapsed.contains(title) ? "chevron.right" : "chevron.down")
+                    Image(systemName: "chevron.down")
+                        .rotationEffect(.degrees(collapsed.contains(title) ? -90 : 0))
                         .font(.caption.bold()).foregroundStyle(.blue)
                         .frame(width: 30, height: 30).background(.thinMaterial, in: Circle())
                 }
@@ -94,7 +99,7 @@ struct PhotoCollections: View {
                             } label: {
                                 card(group, hero: hero)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PhotoPressStyle())
                             .disabled(group.items.isEmpty)
                             .accessibilityLabel("\(group.title), \(group.items.count) item")
                         }

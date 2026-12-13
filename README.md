@@ -590,3 +590,10 @@ Belum dipasang, butuh keputusan atau pertimbangan lebih lanjut:
 - Ketuk Pilih lalu tandai unggahan selesai. Pindahkan menyembunyikan item dari galeri, peta dan File. Penghapusan unggahan yang belum selesai tetap merupakan pembatalan langsung.
 - Koleksi → Baru Dihapus menyediakan pilihan satu atau banyak item, pemulihan dan hapus permanen. Setelah 30 hari, entri dan cache lokal dibersihkan saat aplikasi dibuka atau aktif lagi. Tindakan ini tidak menghapus foto di perangkat atau pesan Telegram. Hapus Permanen juga meminta bot menghapus pesan, yang bisa gagal untuk pesan lama. Versi indeks terdahulu tetap dapat memuat referensi lama. Status sampah hanya dikenali oleh iOS 1.8.9 atau lebih baru.
 - Validasi perangkat: uji pemulihan setelah buka ulang, Live Photo, berkas di folder, scrolling, pinch, mode Mosaik dan navigasi kembali dari Transfer. Pengujian otomatis memeriksa batas retensi dan penempatan 5.000 sel pada 2–6 kolom.
+
+## iOS 1.8.10 (25)
+
+- Galeri, Koleksi, File, Transfer dan Cari memakai bilah tab sistem yang sama. Pengaturan tersedia dari profil Koleksi, menu galeri atau File dan ikon roda gigi Transfer. Saat memilih foto, bilah tindakan sementara menggantikan tab.
+- Di iOS 26, judul Perpustakaan dan Koleksi memakai tepi gulir lembut. Versi sebelumnya memakai material bergradasi. Di iOS 18 ke atas, gulir Perpustakaan untuk melihat rentang tanggal foto yang tampak.
+- Animasi zoom dari sel foto, umpan balik pilihan, perpindahan album dengan tombol kembali dan pengelompokan pin peta yang saling menutupi. Opsi Kurangi Gerakan menonaktifkan animasi tambahan.
+- Pengujian navigasi berjalan di simulator iPhone dengan data contoh dalam memori, tanpa token Telegram. Data contoh hanya dikompilasi untuk simulator Debug.

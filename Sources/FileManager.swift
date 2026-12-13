@@ -168,6 +168,10 @@ struct FolderContentView: View {
                             Button(category) { categoryFilter = category }
                         }
                     }
+                    Divider()
+                    NavigationLink { SettingsView() } label: {
+                        Label("Pengaturan", systemImage: "gearshape")
+                    }
                     if categoryFilter != nil || starredOnly {
                         Button("Hapus filter") {
                             categoryFilter = nil

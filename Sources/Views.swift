@@ -407,7 +407,14 @@ struct TransferView: View {
             .listStyle(.insetGrouped)
             .contentMargins(.bottom, 24, for: .scrollContent)
             .navigationTitle("Transfer")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink { SettingsView() } label: {
+                        Image(systemName: "gearshape")
+                    }.accessibilityLabel("Pengaturan")
+                }
+            }
             .onChange(of: pickerItems) { _, newItems in
                 guard !newItems.isEmpty else { return }
                 handlePicked(newItems)
@@ -629,275 +636,274 @@ struct SettingsView: View {
     @State private var pendingRemoveBot: BotAccount?
 
     var body: some View {
-        NavigationStack {
-            Form {
-                storageSection
+        Form {
+            storageSection
 
-                Section("Koneksi Telegram") {
-                    LabeledContent("Bot", value: store.botName.isEmpty ? "-" : store.botName)
-                    LabeledContent("Channel", value: store.channelTitle.isEmpty ? "-" : store.channelTitle)
-                    LabeledContent("Channel ID", value: store.channelId)
-                    LabeledContent("Terbackup", value: "\(store.doneCount) item")
-                    if store.channelIsPublic {
-                        Label("Channel ini publik (punya username). File cadangan sebaiknya di channel privat agar tidak bisa dilihat orang lain.",
-                              systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote)
-                            .foregroundStyle(.orange)
-                    }
+            Section("Koneksi Telegram") {
+                LabeledContent("Bot", value: store.botName.isEmpty ? "-" : store.botName)
+                LabeledContent("Channel", value: store.channelTitle.isEmpty ? "-" : store.channelTitle)
+                LabeledContent("Channel ID", value: store.channelId)
+                LabeledContent("Terbackup", value: "\(store.doneCount) item")
+                if store.channelIsPublic {
+                    Label("Channel ini publik (punya username). File cadangan sebaiknya di channel privat agar tidak bisa dilihat orang lain.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
                 }
+            }
 
-                Section("Bot Telegram") {
-                    ForEach(store.bots) { bot in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(bot.username)
-                                Text(bot.isPrimary ? "Bot utama" : "Bot tambahan")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+            Section("Bot Telegram") {
+                ForEach(store.bots) { bot in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(bot.username)
+                            Text(bot.isPrimary ? "Bot utama" : "Bot tambahan")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if !bot.isPrimary {
+                            Button(role: .destructive) {
+                                pendingRemoveBot = bot
+                            } label: {
+                                Image(systemName: "trash")
                             }
-                            Spacer()
-                            if !bot.isPrimary {
-                                Button(role: .destructive) {
-                                    pendingRemoveBot = bot
-                                } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .accessibilityLabel("Hapus bot \(bot.username)")
-                            }
+                            .accessibilityLabel("Hapus bot \(bot.username)")
                         }
                     }
-                    SecureField("Token bot tambahan", text: $newBotToken)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button {
-                        addBot()
-                    } label: {
-                        if isAddingBot {
-                            ProgressView()
-                        } else {
-                            Label("Tambah bot", systemImage: "plus.circle")
-                        }
-                    }
-                    .disabled(isAddingBot || newBotToken.isEmpty)
-                    if let botError {
-                        Text(botError)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                    Text("Bot tambahan harus jadi admin channel yang sama. Upload dirotasi antar bot, jadi batas rate per bot tidak cepat tercapai. Token hanya disimpan di Keychain perangkat ini.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
-
-                IndexBackupSection(backup: store.indexBackup)
-
-                Section("Keamanan") {
-                    Toggle("Kunci app dengan Face ID atau kode sandi", isOn: Binding(
-                        get: { store.appLockEnabled },
-                        set: { store.setAppLockEnabled($0) }
-                    ))
-                    Text("Saat aktif, app terkunci setiap masuk background dan layar privasi menutup isi galeri di app switcher. Kode sandi perangkat selalu bisa dipakai membuka.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button {
-                        do {
-                            exportURL = try store.exportIndexURL()
-                        } catch {
-                            store.statusMessage = "Gagal membuat ekspor indeks: \(safeErrorText(error))"
-                        }
-                    } label: {
-                        Label("Ekspor indeks cadangan", systemImage: "square.and.arrow.up")
-                    }
-                    Button {
-                        showImportPicker = true
-                    } label: {
-                        Label("Impor indeks cadangan", systemImage: "square.and.arrow.down")
-                    }
-                    Text("Bot API tidak bisa membangun ulang daftar file dari riwayat channel, jadi ekspor indeks ini penting sebelum ganti perangkat. File ekspor tidak berisi token bot, tetapi berisi ID pesan dan file Telegram, simpan di tempat aman.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Tampilan Galeri") {
-                    Stepper(value: Binding(
-                        get: { store.gridColumns },
-                        set: { store.setGridColumns($0) }
-                    ), in: 2...6) {
-                        Text("\(store.gridColumns) kolom")
-                    }
-                    Picker("Jarak antar foto", selection: Binding(
-                        get: { store.gridSpacing },
-                        set: { store.setGridSpacing($0) }
-                    )) {
-                        Text("Rapat").tag(CGFloat(1))
-                        Text("Standar").tag(CGFloat(2))
-                        Text("Longgar").tag(CGFloat(4))
-                    }
-                    .pickerStyle(.segmented)
-                    Picker("Tata letak", selection: Binding(
-                        get: { store.gridLayoutMosaic },
-                        set: { store.setGridLayoutMosaic($0) }
-                    )) {
-                        Text("Kotak").tag(false)
-                        Text("Mosaik").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    Text("Mosaik menonjolkan satu foto hero per blok, seperti Google Photos: video atau foto portrait menempati lebar 2 kolom dan tinggi 2 baris (3 baris bila sangat portrait), dikelilingi sel kotak yang mengisi grid sampai rapat. Jumlah kolom juga bisa diubah dengan pinch di galeri.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Upload otomatis") {
-                    Toggle("Aktif", isOn: Binding(
-                        get: { store.autoEnabled },
-                        set: { store.setAutoEnabled($0) }
-                    ))
-                    Toggle("Sertakan video", isOn: Binding(
-                        get: { store.includeVideo },
-                        set: { store.setIncludeVideo($0) }
-                    ))
-                    .disabled(!store.autoEnabled)
-                    Toggle("Wi-Fi saja", isOn: Binding(
-                        get: { store.wifiOnly },
-                        set: { store.setWifiOnly($0) }
-                    ))
-                    .disabled(!store.autoEnabled)
-                    Toggle("Upload juga foto lama yang sudah ada", isOn: Binding(
-                        get: { store.backfillOld },
-                        set: { store.setBackfillOld($0) }
-                    ))
-                    .disabled(!store.autoEnabled)
-                    Text(store.backfillOld
-                         ? "Semua foto dan video di galeri yang belum terbackup akan masuk antrean."
-                         : "Hanya foto dan video baru sejak upload otomatis diaktifkan yang masuk antrean.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Toggle("Upload foto burst/menumpuk", isOn: Binding(
-                        get: { store.burstStackingEnabled },
-                        set: { store.setBurstStackingEnabled($0) }
-                    ))
-                    .disabled(!store.autoEnabled)
-                    Text("Default mati. Saat aktif, foto burst dari Photo Library ditampilkan sebagai satu tumpukan di Galeri dengan badge jumlah, dan mengetuknya membuka isi tumpukan. Upload tetap mengirim tiap foto sebagai item terpisah dengan urutan burst terjaga, dan tidak mengubah item yang sudah terbackup. Opsi ini tidak berlaku untuk foto dari Files atau share sheet yang tidak punya penanda burst.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    photoAuthRow
-                    Text("iOS tidak menjamin upload berjalan real-time di background. Antrean dilanjutkan saat app dibuka, saat foto baru masuk selagi app hidup, atau saat iOS memberi waktu background lewat tugas terjadwal.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Penyimpanan lokal") {
-                    LabeledContent("Cache thumbnail dan unduhan", value: cacheText)
-                    Button("Hapus cache") {
-                        store.clearCache()
-                        refreshCache()
-                    }
-                    Text("Menghapus cache tidak menghapus file di channel Telegram. Thumbnail dibuat lagi saat item diupload ulang atau dibuka dari galeri perangkat.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Batasan yang perlu diketahui") {
-                    Text("Bot API membatasi upload 50 MB dan unduh 20 MB per dokumen. Karena itu file besar dipecah otomatis per 19 MB ke channel dan digabung lagi saat diunduh, lengkap dengan verifikasi sha256.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text("Gallery hanya menampilkan item yang diupload dari app ini di perangkat ini. File yang dikirim manual ke channel tidak muncul, karena Bot API tidak bisa membaca riwayat channel.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text("Batas rate bot Telegram: hindari lebih dari sekitar 1 pesan per detik ke satu chat, 20 pesan per menit ke satu grup, dan sekitar 30 pesan per detik untuk pengiriman massal. Lewat dari itu Telegram membalas HTTP 429 dengan retry_after. Karena semua upload app ini adalah pesan ke channel yang sama, pengiriman diberi jeda minimum 1,1 detik yang naik adaptif saat kena 429, dan respons 429 ditunggu sesuai retry_after lalu dicoba lagi tersebar.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section {
-                    Button("Putuskan koneksi dan hapus data lokal", role: .destructive) {
-                        showDisconnectConfirm = true
-                    }
-                }
-            }
-            .navigationTitle("Pengaturan")
-            .onAppear {
-                store.refreshPhotoAuth()
-                refreshCache()
-                Task { await store.refreshChannelInfo() }
-            }
-            .sheet(isPresented: Binding(
-                get: { exportURL != nil },
-                set: { if !$0 { exportURL = nil } }
-            )) {
-                if let exportURL {
-                    ActivityView(items: [exportURL])
-                }
-            }
-            .fileImporter(isPresented: $showImportPicker,
-                          allowedContentTypes: [.json],
-                          allowsMultipleSelection: false) { result in
-                switch result {
-                case .success(let urls):
-                    guard let url = urls.first else { return }
-                    do {
-                        pendingImport = try store.parseIndexImport(at: url)
-                    } catch {
-                        store.statusMessage = safeErrorText(error)
-                    }
-                case .failure(let error):
-                    store.statusMessage = "Gagal membuka file indeks: \(safeErrorText(error))"
-                }
-            }
-            .confirmationDialog("Impor indeks cadangan?",
-                                isPresented: Binding(
-                                    get: { pendingImport != nil },
-                                    set: { if !$0 { pendingImport = nil } }
-                                ),
-                                titleVisibility: .visible) {
-                Button("Gabung dengan indeks sekarang") {
-                    if let pendingImport { store.applyIndexImport(pendingImport, merge: true) }
-                    pendingImport = nil
-                    refreshCache()
-                }
-                Button("Ganti indeks sekarang", role: .destructive) {
-                    if let pendingImport { store.applyIndexImport(pendingImport, merge: false) }
-                    pendingImport = nil
-                    refreshCache()
-                }
-                Button("Batal", role: .cancel) { pendingImport = nil }
-            } message: {
-                if let pendingImport {
-                    Text("File berisi \(pendingImport.items.count) item dan \(pendingImport.folders.count) folder. Gabung menambahkan yang belum ada. Ganti menimpa indeks sekarang, file di channel Telegram tidak ikut terhapus.")
-                }
-            }
-            .confirmationDialog("Hapus bot ini?",
-                                isPresented: Binding(
-                                    get: { pendingRemoveBot != nil },
-                                    set: { if !$0 { pendingRemoveBot = nil } }),
-                                titleVisibility: .visible) {
-                Button("Hapus bot", role: .destructive) {
-                    if let pendingRemoveBot {
-                        store.removeBot(pendingRemoveBot)
-                    }
-                    pendingRemoveBot = nil
-                }
-                Button("Batal", role: .cancel) { pendingRemoveBot = nil }
-            } message: {
-                if let pendingRemoveBot {
-                    let affected = store.affectedFileCount(forBot: pendingRemoveBot)
-                    if affected > 0 {
-                        Text("Bot \(pendingRemoveBot.username) masih memiliki \(affected) file terbackup. Tanpa bot ini, file tersebut tidak bisa diunduh atau dihapus dari app sampai bot ditambahkan lagi.")
+                SecureField("Token bot tambahan", text: $newBotToken)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button {
+                    addBot()
+                } label: {
+                    if isAddingBot {
+                        ProgressView()
                     } else {
-                        Text("Bot \(pendingRemoveBot.username) dihapus dari daftar dan tokennya dihapus dari Keychain.")
+                        Label("Tambah bot", systemImage: "plus.circle")
                     }
                 }
-            }
-            .confirmationDialog("Putuskan koneksi?",
-                                isPresented: $showDisconnectConfirm,
-                                titleVisibility: .visible) {
-                Button("Putuskan dan hapus data lokal", role: .destructive) {
-                    store.disconnect()
+                .disabled(isAddingBot || newBotToken.isEmpty)
+                if let botError {
+                    Text(botError)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
                 }
-                Button("Batal", role: .cancel) {}
-            } message: {
-                Text("Token, indeks gallery, thumbnail, dan unduhan di perangkat ini dihapus. File yang sudah ada di channel Telegram tetap aman.")
+                Text("Bot tambahan harus jadi admin channel yang sama. Upload dirotasi antar bot, jadi batas rate per bot tidak cepat tercapai. Token hanya disimpan di Keychain perangkat ini.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
+
+            IndexBackupSection(backup: store.indexBackup)
+
+            Section("Keamanan") {
+                Toggle("Kunci app dengan Face ID atau kode sandi", isOn: Binding(
+                    get: { store.appLockEnabled },
+                    set: { store.setAppLockEnabled($0) }
+                ))
+                Text("Saat aktif, app terkunci setiap masuk background dan layar privasi menutup isi galeri di app switcher. Kode sandi perangkat selalu bisa dipakai membuka.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button {
+                    do {
+                        exportURL = try store.exportIndexURL()
+                    } catch {
+                        store.statusMessage = "Gagal membuat ekspor indeks: \(safeErrorText(error))"
+                    }
+                } label: {
+                    Label("Ekspor indeks cadangan", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    showImportPicker = true
+                } label: {
+                    Label("Impor indeks cadangan", systemImage: "square.and.arrow.down")
+                }
+                Text("Bot API tidak bisa membangun ulang daftar file dari riwayat channel, jadi ekspor indeks ini penting sebelum ganti perangkat. File ekspor tidak berisi token bot, tetapi berisi ID pesan dan file Telegram, simpan di tempat aman.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Tampilan Galeri") {
+                Stepper(value: Binding(
+                    get: { store.gridColumns },
+                    set: { store.setGridColumns($0) }
+                ), in: 2...6) {
+                    Text("\(store.gridColumns) kolom")
+                }
+                Picker("Jarak antar foto", selection: Binding(
+                    get: { store.gridSpacing },
+                    set: { store.setGridSpacing($0) }
+                )) {
+                    Text("Rapat").tag(CGFloat(1))
+                    Text("Standar").tag(CGFloat(2))
+                    Text("Longgar").tag(CGFloat(4))
+                }
+                .pickerStyle(.segmented)
+                Picker("Tata letak", selection: Binding(
+                    get: { store.gridLayoutMosaic },
+                    set: { store.setGridLayoutMosaic($0) }
+                )) {
+                    Text("Kotak").tag(false)
+                    Text("Mosaik").tag(true)
+                }
+                .pickerStyle(.segmented)
+                Text("Mosaik menonjolkan satu foto hero per blok, seperti Google Photos: video atau foto portrait menempati lebar 2 kolom dan tinggi 2 baris (3 baris bila sangat portrait), dikelilingi sel kotak yang mengisi grid sampai rapat. Jumlah kolom juga bisa diubah dengan pinch di galeri.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Upload otomatis") {
+                Toggle("Aktif", isOn: Binding(
+                    get: { store.autoEnabled },
+                    set: { store.setAutoEnabled($0) }
+                ))
+                Toggle("Sertakan video", isOn: Binding(
+                    get: { store.includeVideo },
+                    set: { store.setIncludeVideo($0) }
+                ))
+                .disabled(!store.autoEnabled)
+                Toggle("Wi-Fi saja", isOn: Binding(
+                    get: { store.wifiOnly },
+                    set: { store.setWifiOnly($0) }
+                ))
+                .disabled(!store.autoEnabled)
+                Toggle("Upload juga foto lama yang sudah ada", isOn: Binding(
+                    get: { store.backfillOld },
+                    set: { store.setBackfillOld($0) }
+                ))
+                .disabled(!store.autoEnabled)
+                Text(store.backfillOld
+                     ? "Semua foto dan video di galeri yang belum terbackup akan masuk antrean."
+                     : "Hanya foto dan video baru sejak upload otomatis diaktifkan yang masuk antrean.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Toggle("Upload foto burst/menumpuk", isOn: Binding(
+                    get: { store.burstStackingEnabled },
+                    set: { store.setBurstStackingEnabled($0) }
+                ))
+                .disabled(!store.autoEnabled)
+                Text("Default mati. Saat aktif, foto burst dari Photo Library ditampilkan sebagai satu tumpukan di Galeri dengan badge jumlah, dan mengetuknya membuka isi tumpukan. Upload tetap mengirim tiap foto sebagai item terpisah dengan urutan burst terjaga, dan tidak mengubah item yang sudah terbackup. Opsi ini tidak berlaku untuk foto dari Files atau share sheet yang tidak punya penanda burst.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                photoAuthRow
+                Text("iOS tidak menjamin upload berjalan real-time di background. Antrean dilanjutkan saat app dibuka, saat foto baru masuk selagi app hidup, atau saat iOS memberi waktu background lewat tugas terjadwal.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Penyimpanan lokal") {
+                LabeledContent("Cache thumbnail dan unduhan", value: cacheText)
+                Button("Hapus cache") {
+                    store.clearCache()
+                    refreshCache()
+                }
+                Text("Menghapus cache tidak menghapus file di channel Telegram. Thumbnail dibuat lagi saat item diupload ulang atau dibuka dari galeri perangkat.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Batasan yang perlu diketahui") {
+                Text("Bot API membatasi upload 50 MB dan unduh 20 MB per dokumen. Karena itu file besar dipecah otomatis per 19 MB ke channel dan digabung lagi saat diunduh, lengkap dengan verifikasi sha256.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Text("Gallery hanya menampilkan item yang diupload dari app ini di perangkat ini. File yang dikirim manual ke channel tidak muncul, karena Bot API tidak bisa membaca riwayat channel.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Text("Batas rate bot Telegram: hindari lebih dari sekitar 1 pesan per detik ke satu chat, 20 pesan per menit ke satu grup, dan sekitar 30 pesan per detik untuk pengiriman massal. Lewat dari itu Telegram membalas HTTP 429 dengan retry_after. Karena semua upload app ini adalah pesan ke channel yang sama, pengiriman diberi jeda minimum 1,1 detik yang naik adaptif saat kena 429, dan respons 429 ditunggu sesuai retry_after lalu dicoba lagi tersebar.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section {
+                Button("Putuskan koneksi dan hapus data lokal", role: .destructive) {
+                    showDisconnectConfirm = true
+                }
+            }
+        }
+        .navigationTitle("Pengaturan")
+        .toolbar(.visible, for: .navigationBar)
+        .onAppear {
+            store.refreshPhotoAuth()
+            refreshCache()
+            Task { await store.refreshChannelInfo() }
+        }
+        .sheet(isPresented: Binding(
+            get: { exportURL != nil },
+            set: { if !$0 { exportURL = nil } }
+        )) {
+            if let exportURL {
+                ActivityView(items: [exportURL])
+            }
+        }
+        .fileImporter(isPresented: $showImportPicker,
+                      allowedContentTypes: [.json],
+                      allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                do {
+                    pendingImport = try store.parseIndexImport(at: url)
+                } catch {
+                    store.statusMessage = safeErrorText(error)
+                }
+            case .failure(let error):
+                store.statusMessage = "Gagal membuka file indeks: \(safeErrorText(error))"
+            }
+        }
+        .confirmationDialog("Impor indeks cadangan?",
+                            isPresented: Binding(
+                                get: { pendingImport != nil },
+                                set: { if !$0 { pendingImport = nil } }
+                            ),
+                            titleVisibility: .visible) {
+            Button("Gabung dengan indeks sekarang") {
+                if let pendingImport { store.applyIndexImport(pendingImport, merge: true) }
+                pendingImport = nil
+                refreshCache()
+            }
+            Button("Ganti indeks sekarang", role: .destructive) {
+                if let pendingImport { store.applyIndexImport(pendingImport, merge: false) }
+                pendingImport = nil
+                refreshCache()
+            }
+            Button("Batal", role: .cancel) { pendingImport = nil }
+        } message: {
+            if let pendingImport {
+                Text("File berisi \(pendingImport.items.count) item dan \(pendingImport.folders.count) folder. Gabung menambahkan yang belum ada. Ganti menimpa indeks sekarang, file di channel Telegram tidak ikut terhapus.")
+            }
+        }
+        .confirmationDialog("Hapus bot ini?",
+                            isPresented: Binding(
+                                get: { pendingRemoveBot != nil },
+                                set: { if !$0 { pendingRemoveBot = nil } }),
+                            titleVisibility: .visible) {
+            Button("Hapus bot", role: .destructive) {
+                if let pendingRemoveBot {
+                    store.removeBot(pendingRemoveBot)
+                }
+                pendingRemoveBot = nil
+            }
+            Button("Batal", role: .cancel) { pendingRemoveBot = nil }
+        } message: {
+            if let pendingRemoveBot {
+                let affected = store.affectedFileCount(forBot: pendingRemoveBot)
+                if affected > 0 {
+                    Text("Bot \(pendingRemoveBot.username) masih memiliki \(affected) file terbackup. Tanpa bot ini, file tersebut tidak bisa diunduh atau dihapus dari app sampai bot ditambahkan lagi.")
+                } else {
+                    Text("Bot \(pendingRemoveBot.username) dihapus dari daftar dan tokennya dihapus dari Keychain.")
+                }
+            }
+        }
+        .confirmationDialog("Putuskan koneksi?",
+                            isPresented: $showDisconnectConfirm,
+                            titleVisibility: .visible) {
+            Button("Putuskan dan hapus data lokal", role: .destructive) {
+                store.disconnect()
+            }
+            Button("Batal", role: .cancel) {}
+        } message: {
+            Text("Token, indeks gallery, thumbnail, dan unduhan di perangkat ini dihapus. File yang sudah ada di channel Telegram tetap aman.")
         }
     }
 

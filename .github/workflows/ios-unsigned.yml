@@ -2,7 +2,7 @@ name: iOS unsigned IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9]
+    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10]
     tags: ['ios-v*']
     paths:
       - 'Sources/**'
@@ -59,9 +59,39 @@ jobs:
             CloudVaultFork-unsigned.ipa
             SHA256SUMS.txt
           if-no-files-found: error
+  navigation:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test tab selection on iPhone simulator
+        run: |
+          set -euo pipefail
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for k in sorted(devices, reverse=True) if ".iOS-" in k
+                     for d in devices[k] if d["name"].startswith("iPhone")))')
+          xcodebuild test -project CloudVaultFork.xcodeproj -scheme CloudVaultFork \
+            -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" \
+            -parallel-testing-enabled NO -resultBundlePath Navigation.xcresult \
+            -only-testing:NavigationUITests CODE_SIGN_STYLE=Automatic
+      - name: Collect simulator screenshots
+        if: always() && hashFiles('Navigation.xcresult/Info.plist') != ''
+        run: xcrun xcresulttool export attachments --path Navigation.xcresult --output-path screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Navigation-screenshots
+          path: screenshots/
+          if-no-files-found: warn
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/ios-v')
-    needs: build
+    needs: [build, navigation]
     runs-on: ubuntu-latest
     permissions:
       contents: write

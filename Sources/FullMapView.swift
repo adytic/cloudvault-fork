@@ -36,6 +36,7 @@ struct FullMapView: View {
     let onSelect: (VaultItem) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cameraPosition: MapCameraPosition
     @State private var visibleRegion: MKCoordinateRegion
     @State private var showPhotos = true
@@ -74,6 +75,12 @@ struct FullMapView: View {
     }
 
     var body: some View {
+        MapReader { proxy in
+            mapContent(proxy)
+        }
+    }
+
+    private func mapContent(_ proxy: MapProxy) -> some View {
         ZStack {
             Map(position: $cameraPosition) {
                 if showPhotos {
@@ -105,7 +112,7 @@ struct FullMapView: View {
             .mapStyle(satellite ? .imagery : .standard)
             .onMapCameraChange(frequency: .onEnd) { context in
                 visibleRegion = context.region
-                scheduleClusterUpdate()
+                scheduleClusterUpdate(proxy)
             }
             .ignoresSafeArea()
 
@@ -125,10 +132,10 @@ struct FullMapView: View {
                 guard let coordinate = Self.coordinate(for: item) else { return nil }
                 return LocatedItem(item: item, coordinate: coordinate)
             }
-            scheduleClusterUpdate()
+            scheduleClusterUpdate(proxy)
         }
-        .onChange(of: showPhotos) { _, shown in
-            if shown { scheduleClusterUpdate() }
+        .onChange(of: showPhotos) { _, _ in
+            scheduleClusterUpdate(proxy)
         }
     }
 
@@ -136,18 +143,40 @@ struct FullMapView: View {
     // dihitung ulang setelah kamera berhenti bergerak. Generasi
     // memastikan hasil perhitungan lama yang terlambat tidak
     // menimpa hasil wilayah terbaru.
-    private func scheduleClusterUpdate() {
-        guard showPhotos else { clusters = []; return }
+    private func scheduleClusterUpdate(_ proxy: MapProxy) {
         clusterGeneration += 1
+        guard showPhotos else { clusters = []; return }
         let generation = clusterGeneration
         let region = visibleRegion
         let located = locatedItems
-        Task.detached(priority: .userInitiated) {
-            let computed = Self.clusters(for: located, in: region, focusItem: focusItem)
-            await MainActor.run {
-                guard generation == clusterGeneration else { return }
-                clusters = computed
+        let focus = focusItem
+        Task { @MainActor in
+            let computed = await Task.detached(priority: .userInitiated) {
+                Self.clusters(for: located, in: region, focusItem: focus)
+            }.value
+            guard generation == clusterGeneration, showPhotos else { return }
+
+            // Project only after the camera stops. Use actual screen positions
+            // so a tilted or rotated map gets the same thumbnail clearance.
+            var positions: [CGPoint] = []
+            var pins: [MapCluster] = []
+            var unprojected: [MapCluster] = []
+            for pin in computed {
+                if let point = proxy.convert(pin.center, to: .local) {
+                    positions.append(point)
+                    pins.append(pin)
+                } else {
+                    unprojected.append(pin)
+                }
             }
+            let groups = PinGrouping.groups(points: positions)
+            let compact = groups.map { indices -> MapCluster in
+                let anchor = pins[indices[0]]
+                guard indices.count > 1 else { return anchor }
+                return MapCluster(id: anchor.id, items: indices.flatMap { pins[$0].items },
+                                  center: anchor.center)
+            }
+            clusters = Array((compact + unprojected).prefix(mapMaxAnnotations))
         }
     }
 
@@ -184,7 +213,7 @@ struct FullMapView: View {
         // Zoom cukup dekat: 100 meter sudah cukup lebar di layar untuk
         // menampilkan pin satu per satu, jadi klaster dipecah.
         if region.span.latitudeDelta <= 0.004 {
-            return visible.prefix(mapMaxAnnotations).map { entry in
+            return visible.map { entry in
                 MapCluster(id: entry.item.id.uuidString, items: [entry.item], center: entry.coordinate)
             }
         }
@@ -250,23 +279,23 @@ struct FullMapView: View {
             return MapCluster(id: sorted.map { $0.id.uuidString }.joined(separator: ","), items: sorted, center: center)
         }
         result.sort { $0.items.first?.createdAt ?? .distantPast > $1.items.first?.createdAt ?? .distantPast }
-        return Array(result.prefix(mapMaxAnnotations))
+        return result
     }
 
     private var topBar: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .center, spacing: 8) {
             Button {
                 dismiss()
             } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.4), radius: 4)
+                Image(systemName: "xmark")
+                    .font(.headline)
+                    .frame(width: 44, height: 44)
+                    .cloudVaultLiquidGlass(in: Circle())
             }
             .accessibilityLabel("Tutup peta")
             Spacer()
             VStack(spacing: 2) {
-                Text("Foto Di Sekitar")
+                Text("Foto di Sekitar")
                     .font(.subheadline.weight(.semibold))
                 Text(showPhotos ? "\(locatedItems.count) foto dengan lokasi" : "Foto disembunyikan")
                     .font(.caption)
@@ -274,7 +303,7 @@ struct FullMapView: View {
             .foregroundStyle(.white)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(Color.black.opacity(0.55), in: Capsule())
+            .cloudVaultLiquidGlass(in: Capsule())
             Spacer()
             Button {
                 satellite.toggle()
@@ -283,13 +312,14 @@ struct FullMapView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .frame(minHeight: 44)
+                    .cloudVaultLiquidGlass(in: Capsule())
             }
             .accessibilityLabel(satellite ? "Ganti ke peta standar" : "Ganti ke peta satelit")
         }
         .padding(.horizontal, 12)
-        .padding(.top, 12)
+        .padding(.top, 8)
+        .environment(\.colorScheme, .dark)
     }
 
     private var bottomControls: some View {
@@ -299,28 +329,32 @@ struct FullMapView: View {
                     .font(.subheadline)
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .frame(minHeight: 44)
+                    .cloudVaultLiquidGlass(in: Capsule())
             }
             if let stripItems, showPhotos {
                 clusterStrip(items: stripItems)
+                    .transition(.opacity)
             }
             Button {
-                showPhotos.toggle()
-                if !showPhotos { stripItems = nil }
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.26)) {
+                    showPhotos.toggle()
+                    if !showPhotos { stripItems = nil }
+                }
             } label: {
-                Label(showPhotos ? "Sembunyikan Foto Di Sekitar" : "Tampilkan Foto Di Sekitar",
+                Label(showPhotos ? "Sembunyikan Foto di Sekitar" : "Tampilkan Foto di Sekitar",
                       systemImage: showPhotos ? "eye.slash.fill" : "eye.fill")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .frame(minHeight: 44)
+                    .cloudVaultLiquidGlass(in: Capsule())
             }
-            .accessibilityLabel(showPhotos ? "Sembunyikan Foto Di Sekitar" : "Tampilkan Foto Di Sekitar")
+            .accessibilityLabel(showPhotos ? "Sembunyikan Foto di Sekitar" : "Tampilkan Foto di Sekitar")
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 20)
+        .environment(\.colorScheme, .dark)
     }
 
     private func clusterStrip(items: [VaultItem]) -> some View {
@@ -331,7 +365,7 @@ struct FullMapView: View {
                     .foregroundStyle(.white)
                 Spacer()
                 Button {
-                    stripItems = nil
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { stripItems = nil }
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.white.opacity(0.9))
@@ -339,8 +373,8 @@ struct FullMapView: View {
                 .accessibilityLabel("Tutup strip foto")
             }
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(Array(items.prefix(100))) { item in
+                LazyHStack(spacing: 8) {
+                    ForEach(items) { item in
                         Button {
                             onSelect(item)
                         } label: {
@@ -349,23 +383,18 @@ struct FullMapView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Buka \(item.fileName)")
                     }
-                    if items.count > 100 {
-                        Text("+\(items.count - 100) lainnya")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(8)
-                    }
                 }
             }
+            .frame(height: 72)
         }
         .padding(12)
-        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16))
+        .cloudVaultLiquidGlass(in: RoundedRectangle(cornerRadius: 22))
     }
 
     private func openCluster(_ cluster: MapCluster) {
-        stripItems = cluster.items
-        let spanValue = max(visibleRegion.span.latitudeDelta / 4, 0.002)
-        withAnimation {
+        let spanValue = min(visibleRegion.span.latitudeDelta, max(visibleRegion.span.latitudeDelta / 4, 0.002))
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.34)) {
+            stripItems = cluster.items
             cameraPosition = .region(MKCoordinateRegion(
                 center: cluster.center,
                 span: MKCoordinateSpan(latitudeDelta: spanValue, longitudeDelta: spanValue)))

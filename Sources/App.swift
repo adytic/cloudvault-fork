@@ -8,6 +8,11 @@ struct CloudVaultForkApp: App {
 
     init() {
         BackgroundScheduler.register()
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-NavigationFixture") {
+            Store.shared.loadNavigationFixture()
+        }
+        #endif
     }
 
     var body: some Scene {
@@ -27,10 +32,14 @@ struct CloudVaultForkApp: App {
     }
 }
 
+enum VaultTab: Hashable {
+    case library, collections, files, transfers, search
+}
+
 struct RootView: View {
     @EnvironmentObject var store: Store
     @Environment(\.scenePhase) private var scenePhase
-    @State private var tab = 0
+    @State private var tab: VaultTab = .library
     @State private var isLocked = false
     @State private var isAuthenticating = false
     @State private var lockMessage: String?
@@ -39,19 +48,7 @@ struct RootView: View {
         ZStack {
             Group {
                 if store.isConnected {
-                    TabView(selection: $tab) {
-                        GalleryView(tab: $tab)
-                            .toolbar(.hidden, for: .tabBar)
-                            .tabItem { Label("Galeri", systemImage: "photo.on.rectangle.angled") }.tag(0)
-                        FileManagerView()
-                            .tabItem { Label("File", systemImage: "folder") }.tag(1)
-                        TransferView()
-                            .tabItem { Label("Transfer", systemImage: "arrow.up.arrow.down.circle") }.tag(2)
-                            .badge(store.waitingCount + store.activeDownloadCount
-                                   + store.failedDownloadCount)
-                        SettingsView()
-                            .tabItem { Label("Pengaturan", systemImage: "gearshape") }.tag(3)
-                    }
+                    vaultTabs
                 } else {
                     SetupView()
                 }
@@ -81,6 +78,9 @@ struct RootView: View {
                 authenticate()
             }
         }
+        .onChange(of: store.isConnected) { _, connected in
+            if !connected { tab = .library }
+        }
         .onChange(of: store.appLockEnabled) { _, enabled in
             if !enabled {
                 isLocked = false
@@ -93,6 +93,45 @@ struct RootView: View {
             Button("OK", role: .cancel) { store.statusMessage = nil }
         } message: {
             Text(store.statusMessage ?? "")
+        }
+    }
+
+    private var transferBadge: Int {
+        store.waitingCount + store.activeDownloadCount + store.failedDownloadCount + store.failedCount
+    }
+
+    // A single platform tab bar owns selection, search, badges and tab history.
+    @ViewBuilder private var vaultTabs: some View {
+        if #available(iOS 18.0, *) {
+            TabView(selection: $tab) {
+                Tab("Galeri", systemImage: "photo.on.rectangle", value: VaultTab.library) {
+                    GalleryTab(page: .library, tab: $tab)
+                }
+                Tab("Koleksi", systemImage: "rectangle.stack", value: VaultTab.collections) {
+                    GalleryTab(page: .collections, tab: $tab)
+                }
+                Tab("File", systemImage: "folder", value: VaultTab.files) { FileManagerView() }
+                Tab("Transfer", systemImage: "arrow.up.arrow.down.circle", value: VaultTab.transfers) {
+                    TransferView()
+                }.badge(transferBadge)
+                Tab(value: VaultTab.search, role: .search) {
+                    GalleryTab(page: .search, tab: $tab)
+                }
+            }
+        } else {
+            TabView(selection: $tab) {
+                GalleryTab(page: .library, tab: $tab)
+                    .tabItem { Label("Galeri", systemImage: "photo.on.rectangle") }.tag(VaultTab.library)
+                GalleryTab(page: .collections, tab: $tab)
+                    .tabItem { Label("Koleksi", systemImage: "rectangle.stack") }.tag(VaultTab.collections)
+                FileManagerView()
+                    .tabItem { Label("File", systemImage: "folder") }.tag(VaultTab.files)
+                TransferView()
+                    .tabItem { Label("Transfer", systemImage: "arrow.up.arrow.down.circle") }
+                    .tag(VaultTab.transfers).badge(transferBadge)
+                GalleryTab(page: .search, tab: $tab)
+                    .tabItem { Label("Cari", systemImage: "magnifyingglass") }.tag(VaultTab.search)
+            }
         }
     }
 
@@ -176,3 +215,28 @@ struct RootView: View {
         }
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+private extension Store {
+    func loadNavigationFixture() {
+        guard !isConnected, items.isEmpty, token == nil else { return }
+        let colors: [UIColor] = [.systemIndigo, .systemOrange, .systemTeal, .systemGray, .systemYellow, .black]
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 96))
+        let posters = colors.map { color in
+            renderer.image { context in
+                color.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 96, height: 96))
+                UIColor.white.withAlphaComponent(0.36).setFill()
+                context.cgContext.fillEllipse(in: CGRect(x: 30, y: 15, width: 80, height: 80))
+            }
+        }
+        items = (0..<180).map { i in
+            let date = Date(timeIntervalSince1970: 1_785_000_000 - Double(i / 12) * 86400)
+            let item = VaultItem(fileName: "Contoh \(i).jpg", kind: .photo, status: .done, createdAt: date)
+            ThumbnailImageCache.store(posters[i % posters.count], for: item.id)
+            return item
+        }
+        isConnected = true
+    }
+}
+#endif

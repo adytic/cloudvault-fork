@@ -9,8 +9,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "1.8.9"
-    CURRENT_PROJECT_VERSION: "24"
+    MARKETING_VERSION: "1.8.10"
+    CURRENT_PROJECT_VERSION: "25"
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1,2"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
@@ -54,8 +54,25 @@ targets:
         CODE_SIGN_ENTITLEMENTS: ShareExtension/CloudVaultShare.entitlements
         SKIP_INSTALL: YES
 
+  NavigationUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/NavigationUITests.swift
+    dependencies:
+      - target: CloudVaultFork
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.adit.cloudvaultfork.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: CloudVaultFork
+
 schemes:
   CloudVaultFork:
     build:
       targets:
         CloudVaultFork: all
+    test:
+      config: Debug
+      targets:
+        - NavigationUITests

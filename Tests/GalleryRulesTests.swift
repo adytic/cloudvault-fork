@@ -35,6 +35,22 @@ struct GalleryRulesTests {
                 }
             }
         }
-        print("Gallery layout and retention tests passed")
+        // The top of the library shows a count, scrolling reveals dates.
+        precondition(GalleryWindow.rows(width: 399, height: 400, offset: -50, columns: 4, spacing: 1) == .start)
+        let range = GalleryWindow.rows(width: 399, height: 400, offset: 100, columns: 4, spacing: 1)
+        precondition(range == GalleryWindow(first: 1, last: 4))
+        var timeline = GalleryDates()
+        let end = start.addingTimeInterval(86400)
+        timeline.record(end, row: 0, height: 3)
+        timeline.record(start, row: 2)
+        timeline.record(start.addingTimeInterval(-86400), row: 5)
+        precondition(timeline.span(in: .start) == nil)
+        precondition(timeline.span(in: range) == (start...end))
+        precondition(timeline.span(in: GalleryWindow(first: 6, last: 20)) == nil)
+        let pins = [CGPoint.zero, CGPoint(x: 50, y: 10), CGPoint(x: 70, y: 0),
+                    CGPoint(x: 70, y: 0), CGPoint(x: 0, y: 80)]
+        precondition(PinGrouping.groups(points: pins) == [[0,1], [2,3], [4]])
+        precondition(PinGrouping.groups(points: []).isEmpty)
+        print("Grid, retention, visible dates and pin grouping tests passed")
     }
 }

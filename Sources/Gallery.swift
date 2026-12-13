@@ -14,12 +14,12 @@ extension View {
     func cloudVaultLiquidGlass<S: Shape>(in shape: S) -> some View {
         if #available(iOS 26.0, *) {
             self.glassEffect(
-                .regular.tint(Color.black.opacity(0.28)).interactive(),
+                .regular.interactive(),
                 in: shape
             )
         } else {
-            self.background(.ultraThinMaterial, in: shape)
-                .background(Color.black.opacity(0.28), in: shape)
+            self.background(.thinMaterial, in: shape)
+                .overlay(shape.stroke(.primary.opacity(0.13), lineWidth: 0.5).allowsHitTesting(false))
         }
     }
 }
@@ -287,27 +287,51 @@ private enum GalleryFilter: String, CaseIterable {
     case video = "Video"
 }
 
-struct GalleryView: View {
+struct GalleryTab: View {
+    let page: VaultTab
+    @Binding var tab: VaultTab
+    @State private var destination: PhotoGroup?
+
+    var body: some View {
+        NavigationStack {
+            GalleryView(page: page, tab: $tab, destination: $destination, album: nil)
+                .navigationDestination(item: $destination) { group in
+                    GalleryView(page: page, tab: $tab, destination: $destination, album: group)
+                }
+        }
+    }
+}
+
+private struct GalleryView: View {
     @EnvironmentObject var store: Store
-    @Binding var tab: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let page: VaultTab
+    @Binding var tab: VaultTab
+    @Binding var destination: PhotoGroup?
+    let album: PhotoGroup?
+    private var collections: Bool { page == .collections && album == nil }
+    @Namespace private var zoomSpace
+    @State private var zoomFromGrid = false
+    @State private var pendingPhoto: UUID?
+    @State private var window = GalleryWindow.start
+    @State private var dates = GalleryDates()
+    @State private var loadedQuery: String?
+    @State private var showSettings = false
+    @State private var searchPresented = false
     @State private var searchText = ""
     @State private var filter: GalleryFilter = .all
     @State private var selectedId: UUID?
     @State private var showStack = false
     @State private var stackItems: [VaultItem] = []
-    @State private var collections = false
-    @State private var searching = false
     @State private var selecting = false
     @State private var selected: Set<UUID> = []
     @State private var confirmTrash = false
     @State private var showTrash = false
     @State private var mapFocus: VaultItem?
-    @State private var album: PhotoGroup?
     @State private var galleryItems: [VaultItem] = []
     @State private var filtered: [VaultItem] = []
     @State private var tiles: [GalleryEntry] = []
     @State private var blocks: [Block] = []
-    @FocusState private var focused: Bool
 
     private struct Block: Identifiable {
         let id: UUID
@@ -318,15 +342,19 @@ struct GalleryView: View {
     private var title: String {
         if selecting { return "\(selected.count) dipilih" }
         if collections { return "Koleksi" }
-        return album?.title ?? (searching ? "Cari" : "Perpustakaan")
+        return album?.title ?? (page == .search ? "Cari" : "Perpustakaan")
     }
 
     private var queryID: String {
-        "\(store.galleryRevision)/\(store.gridColumns)/\(store.gridLayoutMosaic)/\(store.burstStackingEnabled)/\(filter.rawValue)/\(album?.id ?? "")/\(searchText)"
+        if collections { return "collections/\(store.galleryRevision)" }
+        return "\(selecting)/\(store.galleryRevision)/\(store.gridColumns)/\(store.gridLayoutMosaic)/\(store.burstStackingEnabled)/\(filter.rawValue)/\(album?.id ?? "")/\(searchText)"
     }
 
     // Transfer progress updates redraw the header, but never rebuild the full grid.
     private func reload() async {
+        let request = queryID
+        let onlyCollections = collections
+        let indexDates = page == .library
         if !galleryItems.isEmpty {
             try? await Task.sleep(for: .milliseconds(searchText.isEmpty ? 45 : 150))
         }
@@ -338,9 +366,10 @@ struct GalleryView: View {
         let stack = store.burstStackingEnabled && !selecting
         let mosaic = store.gridLayoutMosaic
         let columns = store.gridColumns
-        let worker = Task.detached(priority: .userInitiated) {
+        let worker = Task.detached(priority: .userInitiated) { () -> ([VaultItem], [VaultItem], [GalleryEntry], [Block], GalleryDates) in
             let photos = source.filter { $0.isGalleryOrigin && $0.deletedAt == nil }
                 .sorted { $0.createdAt > $1.createdAt }
+            if onlyCollections || Task.isCancelled { return (photos, [], [], [], GalleryDates()) }
             let members = group.map { Set($0.items.map(\.id)) }
             var result = photos.filter { item in
                 if let members, !members.contains(item.id) { return false }
@@ -355,19 +384,35 @@ struct GalleryView: View {
             if group?.id == "recent" { result.sort { $0.addedAt > $1.addedAt } }
             let list = Self.entries(for: result, stacking: stack)
             var packed: [Block] = []
+            var timeline = GalleryDates()
+            var rowOffset = 0
             if mosaic {
                 let size = columns * 16
                 for start in stride(from: 0, to: list.count, by: size) {
                     if Task.isCancelled { break }
                     let part = Array(list[start..<min(list.count, start + size)])
                     let layout = PackedGrid(columns: columns, spans: Self.heroSpans(for: part))
+                    if indexDates {
+                        for (entry, cell) in zip(part, layout.cells) {
+                            timeline.record(entry.representative.createdAt, row: rowOffset + cell.y, height: cell.height)
+                        }
+                        rowOffset += layout.rows
+                    }
                     packed.append(Block(id: part[0].id, entries: part, layout: layout))
                 }
             }
-            return (photos, result, list, packed)
+            if indexDates && !mosaic {
+                for (index, entry) in list.enumerated() {
+                    timeline.record(entry.representative.createdAt, row: index / columns)
+                }
+            }
+            return (photos, result, list, packed, timeline)
         }
         let result = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
         guard !Task.isCancelled else { return }
+        guard request == queryID else { return }
+        loadedQuery = request
+        dates = result.4
         galleryItems = result.0
         filtered = result.1
         tiles = result.2
@@ -375,157 +420,200 @@ struct GalleryView: View {
         if selecting { selected.formIntersection(filtered.map(\.id)) }
     }
 
-    private func switchPage(_ showCollections: Bool, search: Bool = false) {
-        collections = showCollections
-        album = nil
-        searchText = ""
-        searching = search
-        filter = .all
-        focused = search
-        selecting = false
-        selected = []
+    private static let dateFormatter: DateIntervalFormatter = {
+        let formatter = DateIntervalFormatter()
+        formatter.locale = Locale(identifier: "id_ID")
+        formatter.dateTemplate = "dMMMy"
+        return formatter
+    }()
+
+    private var subtitle: String {
+        if page == .library, let visible = dates.span(in: window) {
+            return Self.dateFormatter.string(from: visible.lowerBound, to: visible.upperBound)
+        }
+        let count = collections ? galleryItems.count : filtered.count
+        return "\(count.formatted(.number.locale(Locale(identifier: "id_ID")))) Item"
     }
 
-    private var tools: some View {
-        Menu {
-            if !collections {
-                Picker("Filter", selection: $filter) {
-                    ForEach(GalleryFilter.allCases, id: \.self) { option in
-                        Text(option.rawValue).tag(option)
-                    }
-                }
-                Menu("Tata letak") {
-                    Button("Kotak") { store.setGridLayoutMosaic(false) }
-                    Button("Mosaik") { store.setGridLayoutMosaic(true) }
-                    Section("Kolom") {
-                        ForEach(2...6, id: \.self) { n in
-                            Button("\(n) kolom") { store.setGridColumns(n) }
-                        }
-                    }
-                    Section("Jarak") {
-                        ForEach([1, 2, 4], id: \.self) { n in
-                            Button("\(n) pt") { store.setGridSpacing(CGFloat(n)) }
-                        }
-                    }
-                }
+    @ViewBuilder private var filterMenu: some View {
+        Picker("Filter", selection: $filter) {
+            ForEach(GalleryFilter.allCases, id: \.self) { option in
+                Text(option.rawValue).tag(option)
             }
-            Section("CloudVault") {
-                Button("File", systemImage: "folder") { tab = 1 }
-                Button("Transfer", systemImage: "arrow.up.arrow.down.circle") { tab = 2 }
-                Button("Pengaturan", systemImage: "gearshape") { tab = 3 }
-                Button("Baru Dihapus", systemImage: "trash") { showTrash = true }
+        }
+        Menu("Tata letak") {
+            Picker("Tata letak", selection: Binding(get: { store.gridLayoutMosaic },
+                                                  set: { store.setGridLayoutMosaic($0) })) {
+                Text("Kotak").tag(false)
+                Text("Mosaik").tag(true)
             }
-        } label: {
-            Image(systemName: collections ? "ellipsis" : "line.3.horizontal.decrease")
-                .font(.headline).frame(width: 44, height: 44).cloudVaultLiquidGlass(in: Circle())
-        }.accessibilityLabel("Menu CloudVault")
+            Picker("Kolom", selection: Binding(get: { store.gridColumns },
+                                               set: { store.setGridColumns($0) })) {
+                ForEach(2...6, id: \.self) { n in Text("\(n) kolom").tag(n) }
+            }
+            Picker("Jarak", selection: Binding(get: { store.gridSpacing },
+                                              set: { store.setGridSpacing($0) })) {
+                ForEach([1, 2, 4], id: \.self) { n in Text("\(n) pt").tag(CGFloat(n)) }
+            }
+        }
+    }
+
+    @ViewBuilder private var menuOptions: some View {
+        if !collections { filterMenu }
+        Section("CloudVault") {
+            Button("File", systemImage: "folder") { tab = .files }
+            Button("Transfer", systemImage: "arrow.up.arrow.down.circle") { tab = .transfers }
+            Button("Pengaturan", systemImage: "gearshape") { showSettings = true }
+            Button("Baru Dihapus", systemImage: "trash") { showTrash = true }
+        }
+    }
+
+    private func toggleSelection() {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
+            selecting.toggle()
+            selected.removeAll()
+        }
     }
 
     private var header: some View {
-        VStack(spacing: 9) {
-            HStack(spacing: 8) {
-                if album != nil && !selecting {
-                    Button { switchPage(true) } label: {
-                        Image(systemName: "chevron.left").frame(width: 36, height: 44)
-                    }.accessibilityLabel("Kembali ke Koleksi")
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.54)
-                    if store.hasActiveTransfers {
-                        Button { tab = 2 } label: {
-                            Label("Transfer aktif", systemImage: "icloud.and.arrow.up")
-                        }.font(.subheadline.bold())
-                    } else {
-                        Text("\(collections ? galleryItems.count : filtered.count) Item")
-                            .font(.subheadline.bold()).foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.55)
+                    .accessibilityAddTraits(.isHeader)
+                    .contentTransition(.numericText())
+                if store.hasActiveTransfers {
+                    Button { tab = .transfers } label: {
+                        Label("Transfer aktif", systemImage: "icloud.and.arrow.up")
+                            .font(.subheadline.bold()).lineLimit(1)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                if !selecting { tools }
-                if collections {
-                    Button { tab = 3 } label: {
-                        Image(systemName: "person.crop.circle.fill").font(.title)
-                            .frame(width: 44, height: 44).cloudVaultLiquidGlass(in: Circle())
-                    }.accessibilityLabel("Pengaturan")
                 } else {
-                    Button(selecting ? "Batal" : "Pilih") { selecting.toggle(); selected = [] }
-                        .font(.subheadline.bold()).padding(.horizontal, 15).frame(height: 44)
+                    Text(subtitle).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.78)
+                        .foregroundStyle(.primary.opacity(0.90))
+                        .contentTransition(.opacity)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: subtitle)
+                }
+            }
+            .shadow(color: .black.opacity(0.16), radius: 3, y: 1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !selecting {
+                Menu { menuOptions } label: {
+                    Image(systemName: collections ? "ellipsis" : "line.3.horizontal.decrease")
+                        .font(.headline).frame(width: 44, height: 44)
+                        .cloudVaultLiquidGlass(in: Circle())
+                }
+                .accessibilityLabel("Menu CloudVault")
+                .transition(.opacity)
+            }
+            if collections {
+                Button { showSettings = true } label: {
+                    Image(systemName: "person.crop.circle.fill").font(.title)
+                        .frame(width: 44, height: 44).cloudVaultLiquidGlass(in: Circle())
+                }.accessibilityLabel("Pengaturan")
+            } else {
+                Button(action: toggleSelection) {
+                    Text(selecting ? "Batal" : "Pilih")
+                        .font(.subheadline.weight(.medium)).lineLimit(1)
+                        .padding(.horizontal, 16).frame(height: 44)
                         .cloudVaultLiquidGlass(in: Capsule())
                 }
             }
-            if searching {
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                    TextField("Nama, perangkat, atau tempat", text: $searchText)
-                        .focused($focused).onAppear { focused = true }
-                    Button("Tutup") { switchPage(false) }
-                }.padding(12).background(.thinMaterial, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16).padding(.top, 2).padding(.bottom, 6)
+    }
+
+    private var selectionBar: some View {
+        HStack {
+            Button {
+                let eligible = filtered.lazy.filter { $0.status == .done }.map(\.id)
+                selected = selected.isEmpty ? Set(eligible) : []
+            } label: {
+                Text(selected.isEmpty ? "Pilih Semua" : "Kosongkan").font(.subheadline.bold())
             }
+            Spacer()
+            Text("\(selected.count) dipilih").font(.subheadline).monospacedDigit()
+                .contentTransition(.numericText())
+            Spacer()
+            Button(role: .destructive) { confirmTrash = true } label: {
+                Image(systemName: "trash").font(.title3).foregroundStyle(.red).frame(width: 44, height: 44)
+            }.disabled(selected.isEmpty).opacity(selected.isEmpty ? 0.35 : 1)
+                .accessibilityLabel("Pindahkan ke Baru Dihapus")
         }
-        .padding(.horizontal, 15).padding(.vertical, 10)
-        .background(.ultraThinMaterial)
+        .padding(.leading, 20).padding(.trailing, 8).padding(.vertical, 4)
+        .cloudVaultLiquidGlass(in: Capsule())
+        .padding(.horizontal, 16).padding(.bottom, 6)
     }
 
-    private func pageButton(_ text: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: icon).font(.title3)
-                Text(text).font(.caption2.bold()).lineLimit(1).minimumScaleFactor(0.75)
-            }.frame(maxWidth: .infinity).frame(height: 50)
-                .foregroundStyle(active ? Color.blue : Color.primary)
-                .background(active ? Color.black.opacity(0.48) : .clear, in: Capsule())
+    @ViewBuilder private var results: some View {
+        if loadedQuery == nil && filtered.isEmpty {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if filtered.isEmpty {
+            emptyState
+        } else {
+            grid
         }
     }
 
-    private var dock: some View {
-        HStack(spacing: 4) {
-            if selecting {
-                Text("\(selected.count) dipilih").padding(.leading, 14)
-                Spacer()
-                Button(role: .destructive) { confirmTrash = true } label: { Label("Pindahkan", systemImage: "trash").foregroundStyle(.red) }
-                    .padding(.trailing, 12).disabled(selected.isEmpty)
-            } else {
-                HStack(spacing: 0) {
-                    pageButton("Perpustakaan", icon: "photo.on.rectangle.fill", active: !collections && album == nil && !searching) { switchPage(false) }
-                    pageButton("Koleksi", icon: "rectangle.stack.fill", active: collections || album != nil) { switchPage(true) }
+    private var detailResults: some View {
+        results
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(album == nil ? .large : .inline)
+            .toolbar(.visible, for: .navigationBar)
+            .navigationBarBackButtonHidden(selecting)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !selecting {
+                        Menu { menuOptions } label: { Image(systemName: "line.3.horizontal.decrease") }
+                            .accessibilityLabel("Menu CloudVault")
+                    }
+                    Button(selecting ? "Batal" : "Pilih", action: toggleSelection)
                 }
-                .padding(4).frame(maxWidth: 225).cloudVaultLiquidGlass(in: Capsule())
-                Spacer(minLength: 8)
-                Button { switchPage(false, search: true) } label: {
-                    Image(systemName: "magnifyingglass").font(.title2.bold())
-                        .frame(width: 58, height: 58).cloudVaultLiquidGlass(in: Circle())
-                }.accessibilityLabel("Cari")
             }
+    }
+
+    @ViewBuilder private var pageContent: some View {
+        if page == .search {
+            detailResults
+                .searchable(text: $searchText, isPresented: $searchPresented,
+                            prompt: "Nama, perangkat, atau tempat")
+                .onAppear { if searchText.isEmpty && !selecting { searchPresented = true } }
+        } else if album != nil {
+            detailResults
+        } else if collections {
+            PhotoCollections(photos: galleryItems, open: { destination = $0 },
+                             showMap: { mapFocus = $0 }, trash: { showTrash = true })
+                .galleryTopBar { header }
+                .toolbar(.hidden, for: .navigationBar)
+        } else {
+            results.galleryTopBar { header }
+                .toolbar(.hidden, for: .navigationBar)
         }
-        .frame(height: 58)
-        .background { if selecting { Capsule().fill(.regularMaterial) } }
-        .padding(.horizontal, 19).padding(.bottom, 8)
+    }
+
+    private func openPendingPhoto() {
+        guard let pending = pendingPhoto else { return }
+        pendingPhoto = nil
+        zoomFromGrid = false
+        selectedId = pending
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack(alignment: .bottom) {
-                if collections {
-                    PhotoCollections(photos: galleryItems, open: { group in
-                        album = group
-                        collections = false
-                    }, showMap: { mapFocus = $0 }, trash: { showTrash = true })
-                } else if filtered.isEmpty {
-                    emptyState
-                } else {
-                    grid
-                }
-                dock
+        pageContent
+            .toolbar(selecting ? .hidden : .automatic, for: .tabBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if selecting { selectionBar.transition(.opacity) }
             }
-            .safeAreaInset(edge: .top, spacing: 0) { header }
-            .toolbar(.hidden, for: .navigationBar)
-            .toolbar(.hidden, for: .tabBar)
-            .buttonStyle(.plain)
-            .task(id: queryID + (selecting ? "/select" : "/browse")) { await reload() }
+            .navigationDestination(isPresented: $showSettings) { SettingsView() }
+            .sensoryFeedback(.selection, trigger: selected.count) { _, _ in selecting }
+            .task(id: queryID + (tab == page ? "/active" : "/away")) {
+                guard tab == page, loadedQuery != queryID else { return }
+                await reload()
+            }
             .sheet(isPresented: $showTrash) { RecentlyDeletedView() }
-            .fullScreenCover(item: $mapFocus) { focus in
+            .fullScreenCover(item: $mapFocus, onDismiss: openPendingPhoto) { focus in
                 FullMapView(allItems: galleryItems, focusItem: focus) { item in
+                    pendingPhoto = item.id
                     mapFocus = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { selectedId = item.id }
                 }
             }
             .confirmationDialog("Pindahkan \(selected.count) item ke Baru Dihapus?", isPresented: $confirmTrash, titleVisibility: .visible) {
@@ -543,12 +631,13 @@ struct GalleryView: View {
                 set: { if !$0 { selectedId = nil } }
             )) {
                 if let selectedId {
-                    ViewerView(items: filtered, initialId: selectedId) {
+                    ViewerView(items: collections ? galleryItems : filtered, initialId: selectedId) {
                         self.selectedId = nil
                     }
+                    .photoZoom(selectedId, in: zoomSpace, enabled: zoomFromGrid && !reduceMotion)
                 }
             }
-            .sheet(isPresented: $showStack) {
+            .sheet(isPresented: $showStack, onDismiss: openPendingPhoto) {
                 NavigationStack {
                     ScrollView {
                         LazyVGrid(
@@ -558,11 +647,8 @@ struct GalleryView: View {
                         ) {
                             ForEach(stackItems) { item in
                                 Button {
+                                    pendingPhoto = item.id
                                     showStack = false
-                                    let target = item.id
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                                        selectedId = target
-                                    }
                                 } label: {
                                     Color.clear
                                         .aspectRatio(1, contentMode: .fit)
@@ -584,7 +670,6 @@ struct GalleryView: View {
                 }
                 .presentationDetents([.medium, .large])
             }
-        }
     }
 
     private var emptyState: some View {
@@ -616,14 +701,15 @@ struct GalleryView: View {
                             ForEach(block.entries) { entry in entryCell(entry, square: false) }
                         }
                     }
-                }.padding(.bottom, 90)
+                }.padding(.bottom, 10)
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: store.gridSpacing),
                                          count: store.gridColumns), spacing: store.gridSpacing) {
                     ForEach(tiles) { entry in entryCell(entry, square: true) }
-                }.padding(.bottom, 90)
+                }.padding(.bottom, 10)
             }
         }
+        .trackGalleryRows(columns: store.gridColumns, spacing: store.gridSpacing, window: $window)
         .scrollDismissesKeyboard(.immediately)
         .id(album?.id ?? "library")
         .gesture(
@@ -800,18 +886,27 @@ struct GalleryView: View {
                 stackItems = entry.items
                 showStack = true
             } else {
+                zoomFromGrid = true
                 selectedId = item.id
             }
         } label: {
             cellContent(item, square: square, stackCount: entry.isStack ? entry.items.count : nil)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PhotoPressStyle())
+        .photoSource(item.id, in: zoomSpace, enabled: !reduceMotion)
+        .overlay {
+            if selecting && selected.contains(item.id) {
+                Color.blue.opacity(0.22).allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             if selecting && item.status == .done {
                 Image(systemName: selected.contains(item.id) ? "checkmark.circle.fill" : "circle")
                     .font(.title3).foregroundStyle(.white, .blue).shadow(radius: 2).padding(4)
             }
         }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: selected.contains(item.id))
+        .accessibilityAddTraits(selected.contains(item.id) ? .isSelected : [])
         .accessibilityLabel(entry.isStack
             ? "Tumpukan burst, \(entry.items.count) foto, \(item.fileName)"
             : "\(item.fileName), \(item.kind.label), \(item.status.label)")
@@ -836,27 +931,30 @@ struct GalleryView: View {
         }
         .overlay(alignment: .bottomLeading) {
             if item.isLivePhoto {
-                Text("LIVE")
-                    .font(.caption2.weight(.bold))
+                Image(systemName: "livephoto")
+                    .font(.caption.weight(.bold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .shadow(color: .black.opacity(0.9), radius: 2)
                     .padding(5)
                     .accessibilityLabel("Live Photo")
-            } else if item.kind == .video {
-                HStack(spacing: 4) {
-                    Image(systemName: "play.fill")
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !selecting && item.kind == .video {
+                Group {
                     if let duration = item.duration ?? item.metadata?.durationSeconds {
-                        Text(formatDuration(duration))
+                        Text(formatDuration(duration)).monospacedDigit()
+                    } else {
+                        Image(systemName: "video.fill")
                     }
                 }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(Color.black.opacity(0.55), in: Capsule())
+                .font(.caption2.bold()).foregroundStyle(.white)
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .shadow(color: .black, radius: 2, y: 1)
                 .padding(5)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .background(LinearGradient(colors: [.clear, .black.opacity(0.48)],
+                                           startPoint: .top, endPoint: .bottom))
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -899,7 +997,7 @@ struct GalleryView: View {
                     "\(transfer.phase.label) \(transfer.percentText)")
             }
         }
-        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: min(4, store.gridSpacing + 1), style: .continuous))
         .contentShape(Rectangle())
     }
 
