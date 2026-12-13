@@ -25,7 +25,7 @@ final class NavigationUITests: XCTestCase {
         for destination in [transfer, files, collections, library] {
             XCTAssertTrue(destination.waitForExistence(timeout: 6))
             destination.tap()
-            XCTAssertTrue(destination.isSelected)
+            XCTAssertTrue(destination.wait(for: \.isSelected, toEqual: true, timeout: 10))
             for button in [library, collections, files, transfer] {
                 XCTAssertTrue(button.exists)
             }
