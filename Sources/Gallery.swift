@@ -588,14 +588,76 @@ struct GalleryView: View {
             && (lonA * 1000).rounded() == (lonB * 1000).rounded()
     }
 
-    // MARK: - Grid mosaik
+    // MARK: - Grid hero ala Google Photos
 
-    private func mosaicSpan(for item: VaultItem) -> (colSpan: Int, rowSpan: Int) {
+    // Satu hero per blok, dipilih dari komposisi bukan acak: hanya item
+    // portrait (tinggi minimal 1,2x lebar) dengan dimensi dari metadata,
+    // diutamakan video portrait, lalu foto portrait dengan rasio tertinggi.
+    // Tangkapan layar dan tumpukan burst tidak pernah jadi hero, dan item
+    // landscape tetap sel kecil 1x1. Hero 2 kolom x 2 baris, atau 2x3 bila
+    // rasionya sangat tinggi (di atas 1,8) seperti video portrait di
+    // referensi. Pemilihan dilakukan per kelompok tanggal agar hero tidak
+    // memecah header tanggal, dan urutan item tidak berubah.
+    private func heroSpans(for list: [GalleryEntry]) -> [(colSpan: Int, rowSpan: Int)] {
+        var spans = Array(repeating: (colSpan: 1, rowSpan: 1), count: list.count)
+        guard list.count >= 6 else { return spans }
+        var sinceHero = 5
+        var index = 0
+        while index < list.count {
+            if sinceHero < 7 {
+                sinceHero += 1
+                index += 1
+                continue
+            }
+            // Cari kandidat hero terbaik dalam 3 entri ke depan, agar hero
+            // tidak harus jatuh di entri pertama setelah jeda bila ada
+            // kandidat yang lebih menonjol tepat sesudahnya.
+            var best: Int?
+            var bestScore = 0.0
+            for candidate in index..<min(index + 3, list.count) {
+                // Hero di 3 entri terakhir akan meninggalkan lubang di
+                // ekor grid, karena tidak ada cukup sel kecil untuk
+                // mengisi sisi hero. Lewati kandidat seperti itu.
+                guard list.count - candidate >= 4 else { continue }
+                let score = heroScore(for: list[candidate])
+                if score > bestScore {
+                    bestScore = score
+                    best = candidate
+                }
+            }
+            guard let heroIndex = best else {
+                sinceHero += 1
+                index += 1
+                continue
+            }
+            let item = list[heroIndex].representative
+            if let w = item.metadata?.pixelWidth,
+               let h = item.metadata?.pixelHeight, w > 0, h > 0,
+               Double(h) > Double(w) * 1.8 {
+                spans[heroIndex] = (colSpan: 2, rowSpan: 3)
+            } else {
+                spans[heroIndex] = (colSpan: 2, rowSpan: 2)
+            }
+            sinceHero = 0
+            index = heroIndex + 1
+        }
+        return spans
+    }
+
+    private func heroScore(for entry: GalleryEntry) -> Double {
+        // Tumpukan burst membuka sheet isi, jadi tidak dijadikan hero.
+        guard !entry.isStack else { return 0 }
+        let item = entry.representative
+        guard item.kind == .photo || item.kind == .video else { return 0 }
         guard let w = item.metadata?.pixelWidth,
-              let h = item.metadata?.pixelHeight, w > 0, h > 0 else { return (1, 1) }
-        if Double(w) > Double(h) * 1.15 { return (2, 1) }
-        if Double(h) > Double(w) * 1.3 { return (1, 2) }
-        return (1, 1)
+              let h = item.metadata?.pixelHeight, w > 0, h > 0 else { return 0 }
+        let ratio = Double(h) / Double(w)
+        guard ratio >= 1.2 else { return 0 }
+        // Tangkapan layar bukan foto komposisi, jangan ditonjolkan.
+        if item.metadata?.assetTraits?.contains("Tangkapan layar") == true { return 0 }
+        var score = ratio
+        if item.kind == .video { score += 1.0 }
+        return score
     }
 
     private struct MosaicPlacement {
@@ -694,7 +756,7 @@ struct GalleryView: View {
                 entries: list,
                 columns: store.gridColumns,
                 spacing: store.gridSpacing,
-                spans: list.map { mosaicSpan(for: $0.representative) }
+                spans: heroSpans(for: list)
             ) {
                 ForEach(list) { entry in
                     entryCell(entry, square: false)

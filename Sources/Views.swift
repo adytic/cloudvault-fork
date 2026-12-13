@@ -740,7 +740,7 @@ struct SettingsView: View {
                         Text("Mosaik").tag(true)
                     }
                     .pickerStyle(.segmented)
-                    Text("Mosaik membuat foto landscape menempati lebar 2 kolom dan foto portrait tinggi menempati tinggi 2 baris, seperti Google Photos. Jumlah kolom juga bisa diubah dengan pinch di galeri.")
+                    Text("Mosaik menonjolkan satu foto hero per blok, seperti Google Photos: video atau foto portrait menempati lebar 2 kolom dan tinggi 2 baris (3 baris bila sangat portrait), dikelilingi sel kotak yang mengisi grid sampai rapat. Jumlah kolom juga bisa diubah dengan pinch di galeri.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
