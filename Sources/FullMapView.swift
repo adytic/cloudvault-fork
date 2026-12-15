@@ -406,7 +406,8 @@ struct FullMapView: View {
 // Cache kecil khusus pin peta. Thumbnail peta sengaja tidak ditulis ke
 // cache thumbnail grid yang dipakai bersama, agar gambar 96 px tidak
 // menggantikan thumbnail grid yang lebih besar.
-private enum MapPinThumbnailCache {
+enum MapPinThumbnailCache {
+    static func clear() { cache.removeAllObjects() }
     private static let cache = NSCache<NSString, UIImage>()
 
     static func image(for itemId: UUID) -> UIImage? {
@@ -449,7 +450,8 @@ private struct MapPinThumbnailView: View {
         // Placeholder tampil langsung; thumbnail kecil dimuat malas di
         // latar belakang, dan pemuatan dibatalkan bila pin keluar dari
         // layar sebelum selesai.
-        .task(id: item.id) {
+        .task(id: "\(item.id)-\(item.thumbnailName ?? "")") {
+            image = nil
             if let cached = MapPinThumbnailCache.image(for: item.id) {
                 image = cached
                 return

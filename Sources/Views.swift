@@ -797,12 +797,13 @@ struct SettingsView: View {
             }
 
             Section("Penyimpanan lokal") {
-                LabeledContent("Cache thumbnail dan unduhan", value: cacheText)
-                Button("Hapus cache") {
-                    store.clearCache()
-                    refreshCache()
+                NavigationLink {
+                    StorageSettings(posters: store.posters)
+                } label: {
+                    LabeledContent("Kelola penyimpanan", value: cacheText)
                 }
-                Text("Menghapus cache tidak menghapus file di channel Telegram. Thumbnail dibuat lagi saat item diupload ulang atau dibuka dari galeri perangkat.")
+                .accessibilityIdentifier("storage.manage")
+                Text("Hapus cache tetap menyimpan thumbnail. Pulihkan pratinjau yang hilang di sini.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -1011,7 +1012,7 @@ struct SettingsView: View {
     }
 
     private func refreshCache() {
-        cacheText = formatBytes(store.cacheSize)
+        cacheText = formatBytes(store.storageSnapshot.total)
     }
 
     private func openSystemSettings() {

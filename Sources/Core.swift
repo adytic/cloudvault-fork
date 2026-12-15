@@ -2,6 +2,7 @@ import Foundation
 import Security
 import Network
 import UIKit
+import ImageIO
 import AVFoundation
 import CryptoKit
 
@@ -768,10 +769,11 @@ final class DownloadSessionManager: NSObject, URLSessionDownloadDelegate, @unche
         box?.fail(error)
     }
 
-    func download(from url: URL, to destination: URL,
+    func download(from url: URL, to destination: URL, cellular: Bool = true,
                   progress: @escaping (Int64, Int64) -> Void) async throws {
         var request = URLRequest(url: url)
         request.timeoutInterval = 120
+        request.allowsCellularAccess = cellular
         let box = FinishBox(destination: destination)
         let watchdog = Task.detached(priority: .utility) {
             while !Task.isCancelled {
@@ -853,7 +855,7 @@ struct TelegramAPI {
     // memori dan tidak disalin berkali-kali sebagai Data.
     func prepareDocument(sourceURL: URL, offset: Int64, length: Int64,
                          fileName: String, chatId: String,
-                         caption: String) throws -> PreparedDocumentUpload {
+                         caption: String, thumbnail: Data? = nil) throws -> PreparedDocumentUpload {
         let boundary = "CloudVaultFork-\(UUID().uuidString)"
         let bodyURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("multipart-\(UUID().uuidString).tmp")
@@ -871,6 +873,13 @@ struct TelegramAPI {
             }
             try field("chat_id", chatId)
             try field("caption", caption)
+            if let thumbnail, !thumbnail.isEmpty, thumbnail.count < 200_000 {
+                try write("--\(boundary)\r\n")
+                try write("Content-Disposition: form-data; name=\"thumbnail\"; filename=\"preview.jpg\"\r\n")
+                try write("Content-Type: image/jpeg\r\n\r\n")
+                try writer.write(contentsOf: thumbnail)
+                try write("\r\n")
+            }
             let safeName = fileName.replacingOccurrences(of: "\"", with: "_")
             try write("--\(boundary)\r\n")
             try write("Content-Disposition: form-data; name=\"document\"; filename=\"\(safeName)\"\r\n")
@@ -935,11 +944,11 @@ struct TelegramAPI {
         return url
     }
 
-    func downloadFile(fileId: String, to destination: URL,
+    func downloadFile(fileId: String, to destination: URL, cellular: Bool = true,
                       progress: @escaping (Int64, Int64) -> Void = { _, _ in }) async throws {
         let fileURL = try await self.fileURL(fileId: fileId)
         try await DownloadSessionManager.shared.download(
-            from: fileURL, to: destination, progress: progress)
+            from: fileURL, to: destination, cellular: cellular, progress: progress)
         LocalFiles.protect(destination)
     }
 }
@@ -1124,14 +1133,20 @@ enum LocalFiles {
 // thumbnail yang baru diregenerasi langsung tampil di semua tab.
 // NSCache aman diakses dari thread mana pun.
 enum ThumbnailImageCache {
-    private static let cache = NSCache<NSString, UIImage>()
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.countLimit = 250
+        return cache
+    }()
 
     static func image(for itemId: UUID) -> UIImage? {
         cache.object(forKey: itemId.uuidString as NSString)
     }
 
     static func store(_ image: UIImage, for itemId: UUID) {
-        cache.setObject(image, forKey: itemId.uuidString as NSString)
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        cache.setObject(image, forKey: itemId.uuidString as NSString, cost: cost)
     }
 
     static func remove(for itemId: UUID) {
@@ -1155,13 +1170,31 @@ enum ThumbnailMaker {
         } catch { return nil }
     }
 
-    static func fromImageFile(_ url: URL) -> UIImage? {
-        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
-        return downscale(image, maxSide: 600)
+    static func fromImageFile(_ url: URL, maxPixel: Int = 600) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let frame = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+                kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary) else { return nil }
+        return UIImage(cgImage: frame)
+    }
+
+    static func telegramJPEG(for id: UUID) -> Data? {
+        let url = LocalFiles.thumbsDir.appendingPathComponent(id.uuidString + ".jpg")
+        guard let image = fromImageFile(url, maxPixel: 320) else { return nil }
+        for quality: CGFloat in [0.76, 0.55, 0.35] {
+            if let bytes = image.jpegData(compressionQuality: quality), bytes.count < 200_000 { return bytes }
+        }
+        return nil
     }
 
     static func fromVideoFile(_ url: URL) async -> UIImage? {
-        let asset = AVURLAsset(url: url)
+        await fromAsset(AVURLAsset(url: url))
+    }
+
+    static func fromAsset(_ asset: AVAsset) async -> UIImage? {
         let duration = (try? await asset.load(.duration)) ?? .zero
         let durationSeconds = duration.isNumeric ? CMTimeGetSeconds(duration) : 0
         // Satu titik waktu saja sering gagal, misalnya frame pertama belum

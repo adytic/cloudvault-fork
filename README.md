@@ -2,6 +2,27 @@
 
 [Panduan cadangan indeks terenkripsi iOS, pemulihan dan build IPA](IOS_BACKUP.md)
 
+### Thumbnail dan penyimpanan lokal iOS 1.11.0
+
+Buka **Pengaturan → Penyimpanan lokal → Kelola penyimpanan**. **Hapus cache**
+membersihkan unduhan termasuk berkas manual dan bagian yang belum digabung.
+Thumbnail dipertahankan. Foto dan video Live Photo dibersihkan bersama.
+Untuk menghapus thumbnail, gunakan tombol terpisah dengan konfirmasi.
+Buffer streaming dilepas saat video ditutup atau lewat menu … di pemutar.
+
+Gunakan **Pulihkan thumbnail yang hilang** di Wi-Fi untuk memeriksa koleksi lama.
+Galeri juga mencoba memulihkan pratinjau yang terlihat. Sumbernya meliputi
+perangkat, unduhan, dan thumbnail Telegram. Jika tidak tersedia, aplikasi dapat
+mengambil foto utama hingga 80 MiB atau membaca frame video lewat Wi-Fi.
+Proses ini bisa memakai banyak data. Kendalikan lewat **Pulihkan otomatis lewat Wi-Fi**.
+Menonaktifkan pemuatan foto otomatis juga mencegah pemulihan otomatis dari foto asli.
+Item di Baru Dihapus tidak ikut dalam pemulihan massal.
+
+Unggahan baru menyertakan pratinjau JPEG hingga 320 piksel pada dokumen utama
+bagian pertama jika tersedia. Telegram dapat membuat pratinjau sendiri. ID yang
+dikembalikan disimpan di indeks. Tidak ada pesan tambahan atau unggahan ulang
+koleksi lama. Cadangan asli dan verifikasi SHA-256 tetap terpisah.
+
 ### Cadangan latar belakang dan streaming iOS 1.10.0
 
 Aktifkan **Pengaturan → Upload otomatis** untuk memindai galeri. Unggahan

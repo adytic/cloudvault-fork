@@ -265,7 +265,7 @@ private extension Store {
             photo.sha256 = hash(still)
             photo.livePhoto = LivePhotoComponent(fileName: "Pemulihan.mp4", fileSize: Int64(clip.count),
                                                 sha256: hash(clip))
-            ThumbnailImageCache.store(posters[0], for: photo.id)
+            photo.fileName = "Menyiapkan.jpg"
             items = [photo]
             // Simulate an out-of-order response after relaunch and a duplicate
             // completion. Only the final missing component may finish this item.
@@ -281,6 +281,27 @@ private extension Store {
             precondition(items[0].status == .waiting && items[0].livePhoto?.parts?.count == 1)
             applyReceipt(receipt(false, still, "still"))
             precondition(items[0].status == .done && items[0].livePhoto?.botId == "b" && items[0].botId == "a")
+            // Start without a Photos asset, local files, or Telegram thumbnail.
+            // The UI test can open Pemulihan.jpg only after the disk round trip.
+            Task { @MainActor in
+                let loaded = await self.posters.load(self.items[0], store: self)
+                precondition(loaded != nil && self.items[0].thumbnailName != nil)
+                precondition(self.items[0].downloadedName == nil && self.items[0].livePhoto?.downloadedName == nil)
+                ThumbnailImageCache.clear()
+                let fromDisk = await self.posters.load(self.items[0], store: self)
+                precondition(fromDisk != nil)
+                let jpeg = ThumbnailMaker.telegramJPEG(for: photo.id)!
+                let cg = UIImage(data: jpeg)!.cgImage!
+                precondition(max(cg.width, cg.height) <= 320 && jpeg.count < 200_000)
+                let url = LocalFiles.thumbsDir.appendingPathComponent(self.items[0].thumbnailName!)
+                let body = try! TelegramAPI(token: "fixture").prepareDocument(
+                    sourceURL: url, offset: 0, length: 1, fileName: "test.part001of2",
+                    chatId: "fixture", caption: "Test", thumbnail: jpeg)
+                defer { body.cleanup() }
+                let bytes = try! Data(contentsOf: body.bodyURL)
+                precondition(bytes.range(of: jpeg) != nil)
+                self.items[0].fileName = "Pemulihan.jpg"
+            }
             isConnected = true
             return
         }

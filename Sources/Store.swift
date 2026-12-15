@@ -86,6 +86,9 @@ final class Store: ObservableObject {
     // (viewer, file manager, simpan, bagikan) berbagi tugas yang sama.
     private var downloadTasks: [UUID: Task<URL, Error>] = [:]
     private let downloadGate = DownloadGate()
+    let posters = PosterLoader()
+    @Published var posterRevision = 0
+    @Published var networkRevision = 0
     private var previewUse: [UUID: Date] = [:]
     private var visiblePhotos = Set<UUID>()
     #if DEBUG && targetEnvironment(simulator)
@@ -613,6 +616,7 @@ final class Store: ObservableObject {
     }
 
     func applyIndexImport(_ payload: IndexExport, merge: Bool) {
+        invalidatePosters()
         if merge {
             let knownIds = Set(items.map { $0.id })
             let knownHashes = Set(items.compactMap { $0.sha256 })
@@ -669,8 +673,10 @@ final class Store: ObservableObject {
         monitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
                 guard let self else { return }
+                let wasReady = self.isOnline && self.isOnWifi
                 self.isOnline = path.status == .satisfied
                 self.isOnWifi = path.usesInterfaceType(.wifi)
+                if !wasReady && self.isOnline && self.isOnWifi { self.networkRevision &+= 1 }
                 if self.isOnline {
                     self.processQueue()
                     self.indexBackup.resume(self)
@@ -722,6 +728,7 @@ final class Store: ObservableObject {
     }
 
     func disconnect() {
+        invalidatePosters()
         try? FileManager.default.removeItem(at: receiptFolder)
         BackupTransport.shared.cancelRestored()
         indexBackup.stop()
@@ -1280,7 +1287,9 @@ final class Store: ObservableObject {
                                     length: partSize,
                                     fileName: partName,
                                     chatId: channel,
-                                    caption: caption)
+                                    caption: caption,
+                                    thumbnail: index == 0 && !paired && item.kind != .file
+                                        ? ThumbnailMaker.telegramJPEG(for: itemId) : nil)
         }.value
         defer { prepared.cleanup() }
 
@@ -2377,7 +2386,7 @@ final class Store: ObservableObject {
                           botId: botId, botUsername: botUsername)]
     }
 
-    func videoSource(_ item: VaultItem, prefetch: Int, cacheMB: Int) throws -> VideoStream {
+    func videoSource(_ item: VaultItem, prefetch: Int, cacheMB: Int, posterOnly: Bool = false) throws -> VideoStream {
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-NavigationFixture"), let clip = StreamFixture.movie {
             let config = URLSessionConfiguration.ephemeral
@@ -2400,7 +2409,13 @@ final class Store: ObservableObject {
             return (api, part.telegramFileId)
         }
         let ext = (item.fileName as NSString).pathExtension.lowercased()
-        return try VideoStream(layout: layout, ext: ext, prefetch: prefetch, cacheMB: cacheMB) { index in
+        let config = URLSessionConfiguration.ephemeral
+        if posterOnly {
+            config.allowsCellularAccess = false
+            config.timeoutIntervalForResource = 45
+        }
+        return try VideoStream(layout: layout, ext: ext, prefetch: prefetch, cacheMB: cacheMB,
+                               configuration: config) { index in
             let (api, id) = sources[index]
             return try await api.fileURL(fileId: id)
         }
@@ -3084,24 +3099,50 @@ final class Store: ObservableObject {
 
     // MARK: Cache
 
-    var cacheSize: Int64 {
-        LocalFiles.directorySize(LocalFiles.thumbsDir) + LocalFiles.directorySize(LocalFiles.downloadsDir)
+    private func storageCategory(_ item: VaultItem) -> LocalMedia {
+        switch item.kind {
+        case .photo: return .photos
+        case .video: return .videos
+        case .file: return .files
+        }
     }
 
-    func clearCache() {
-        previewUse.removeAll()
+    var storageSnapshot: MediaStorage {
+        var owners = [UUID: LocalMedia]()
+        for item in items { owners[item.id] = storageCategory(item) }
+        return MediaStorage.scan(downloads: LocalFiles.downloadsDir, thumbnails: LocalFiles.thumbsDir,
+                                 owners: owners)
+    }
+
+    private func invalidatePosters() {
+        posterRevision &+= 1
         ThumbnailImageCache.clear()
-        LocalFiles.clearDirectory(LocalFiles.thumbsDir)
-        LocalFiles.clearDirectory(LocalFiles.downloadsDir)
-        for index in items.indices {
-            items[index].thumbnailName = nil
-            items[index].downloadedName = nil
-            items[index].livePhoto?.downloadedName = nil
-            if downloadTasks[items[index].id] == nil {
-                transfers.remove(itemId: items[index].id, direction: .download)
+        MapPinThumbnailCache.clear()
+        posters.cancel()
+    }
+
+    func clearCache(_ category: LocalMedia? = nil) throws {
+        guard downloadTasks.isEmpty, activeItemTasks.isEmpty, !BackupTransport.shared.hasRestored,
+              UIApplication.shared.isProtectedDataAvailable, !indexLoadFailed else {
+            throw VaultError.message("Tunggu hingga transfer selesai dan perangkat terbuka.")
+        }
+        let snapshot = storageSnapshot
+        try snapshot.clear(category)
+        var updated = items
+        if category == .thumbnails {
+            invalidatePosters()
+            for i in updated.indices { updated[i].thumbnailName = nil }
+        } else {
+            for i in updated.indices where category == nil || storageCategory(updated[i]) == category {
+                let id = updated[i].id
+                previewUse[id] = nil
+                updated[i].downloadedName = nil
+                updated[i].livePhoto?.downloadedName = nil
+                transfers.remove(itemId: id, direction: .download)
             }
         }
-        saveIndex()
+        items = updated
+        if !saveIndex() { throw VaultError.message("Indeks lokal belum berhasil disimpan.") }
     }
 
     func onForeground() {

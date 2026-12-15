@@ -28,6 +28,7 @@ extension View {
 
 struct ThumbnailView: View {
     @EnvironmentObject var store: Store
+    @AppStorage("poster.automatic") private var automatic = true
     let item: VaultItem
     // fill untuk sel grid (di-crop persegi), fit untuk viewer.
     var contentMode: ContentMode = .fill
@@ -70,115 +71,11 @@ struct ThumbnailView: View {
             .clipped()
         }
         .clipped()
-        .task(id: "\(item.id.uuidString)-\(item.thumbnailName ?? "")-\(item.downloadedName ?? "")") {
-            await load()
-        }
-    }
-
-    // Pipeline thumbnail tidak berhenti di satu sumber yang gagal:
-    // file lokal, poster PHAsset, thumbnail Telegram, lalu generate dari
-    // file video/foto lokal. Hasil regenerasi disimpan dan indeks
-    // diperbarui, jadi item lama ter-backfill tanpa upload ulang.
-    private func load() async {
-        if image != nil { return }
-        if let cached = ThumbnailImageCache.image(for: item.id) {
-            image = cached
-            return
-        }
-        let live = store.item(id: item.id) ?? item
-
-        // 1. Thumbnail lokal yang benar-benar bisa dibaca. Nama yang
-        // menunjuk file hilang atau rusak diabaikan dan diregenerasi.
-        if let name = live.thumbnailName {
-            let url = LocalFiles.thumbsDir.appendingPathComponent(name)
-            if let loaded = await Task.detached(priority: .utility, operation: {
-                UIImage(contentsOfFile: url.path)?.preparingForDisplay()
-            }).value {
-                guard !Task.isCancelled else { return }
-                adopt(loaded, for: live, saveToDisk: false)
-                return
-            }
-        }
-        if Task.isCancelled { return }
-
-        // 2. Poster dari Photo Library. Callback nil tidak lagi menghentikan
-        // pipeline, lanjut ke sumber berikutnya.
-        if let localId = live.localIdentifier,
-           let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil).firstObject,
-           let poster = await Self.requestPoster(for: asset, network: live.status != .done) {
-            adopt(poster, for: live, saveToDisk: true)
-            return
-        }
-        if Task.isCancelled { return }
-
-        // 3. Thumbnail dari Telegram (thumbnailFileId), seperti app asli.
-        if let thumbnailFileId = live.thumbnailFileId, let api = store.ownerAPI(forBotId: live.botId) {
-            let destination = LocalFiles.thumbsDir
-                .appendingPathComponent("\(live.id.uuidString).jpg")
-            do {
-                try await api.downloadFile(fileId: thumbnailFileId, to: destination)
-                if let loaded = UIImage(contentsOfFile: destination.path) {
-                    adopt(loaded, for: live, saveToDisk: false,
-                          savedName: destination.lastPathComponent)
-                    return
-                }
-                try? FileManager.default.removeItem(at: destination)
-            } catch {
-                // Lanjut ke generate lokal, ikon hanya bila semua gagal.
-            }
-        }
-        if Task.isCancelled { return }
-
-        // 4. Generate dari file lokal yang tersedia: hasil unduhan atau
-        // staging upload yang belum dibersihkan.
-        if live.kind == .video || live.kind == .photo,
-           let fileURL = store.downloadedURL(for: live) ?? live.stagedFileURL {
-            let generated: UIImage?
-            if live.kind == .video {
-                generated = await ThumbnailMaker.fromVideoFile(fileURL)
-            } else {
-                generated = ThumbnailMaker.fromImageFile(fileURL)
-            }
-            if let generated {
-                adopt(generated, for: live, saveToDisk: true)
-            }
-        }
-    }
-
-    private func adopt(_ loaded: UIImage, for live: VaultItem,
-                       saveToDisk: Bool, savedName: String? = nil) {
-        image = loaded
-        ThumbnailImageCache.store(loaded, for: live.id)
-        let name = savedName ?? (saveToDisk
-            ? ThumbnailMaker.save(loaded, for: live.id)
-            : live.thumbnailName)
-        if let name, name != live.thumbnailName,
-           var current = store.item(id: live.id) {
-            current.thumbnailName = name
-            store.update(current)
-        }
-    }
-
-    private static func requestPoster(for asset: PHAsset, network: Bool) async -> UIImage? {
-        await withCheckedContinuation { continuation in
-            let options = PHImageRequestOptions()
-            options.isNetworkAccessAllowed = network
-            // highQualityFormat memanggil callback sekali dengan hasil akhir,
-            // bukan versi degraded yang harus ditunggu lanjutannya.
-            options.deliveryMode = .highQualityFormat
-            options.resizeMode = .fast
-            var resumed = false
-            PHImageManager.default().requestImage(
-                for: asset,
-                targetSize: CGSize(width: 400, height: 400),
-                contentMode: .aspectFill,
-                options: options
-            ) { result, info in
-                let degraded = (info?[PHImageResultIsDegradedKey] as? NSNumber)?.boolValue ?? false
-                if degraded { return }
-                guard !resumed else { return }
-                resumed = true
-                continuation.resume(returning: result)
+        .task(id: "\(item.id)-\(item.thumbnailName ?? "")-\(item.downloadedName ?? "")-\(item.thumbnailFileId ?? "")-\(store.posterRevision)-\(store.networkRevision)-\(automatic)") {
+            image = ThumbnailImageCache.image(for: item.id)
+            if image == nil {
+                let loaded = await store.posters.load(item, store: store)
+                if !Task.isCancelled { image = loaded }
             }
         }
     }
@@ -1555,6 +1452,11 @@ struct ViewerPage: View {
             .accessibilityLabel("Kembali")
             headerPill
             Menu {
+                if videoMonitor.stream != nil {
+                    Button("Hentikan dan hapus buffer streaming", systemImage: "stop.circle") {
+                        stopStream()
+                    }
+                }
                 if liveItem.kind == .photo, liveItem.status == .done,
                    !store.isFullyDownloaded(liveItem) {
                     Button {
