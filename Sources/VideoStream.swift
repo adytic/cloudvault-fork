@@ -126,6 +126,7 @@ final class VideoStream: NSObject, AVAssetResourceLoaderDelegate, URLSessionData
     }
 
     private final class Slot {
+        let id = UUID()
         let file: FileHandle
         // File offset zero holds byte 'base' of the Telegram document.
         var base: Int64 = 0
@@ -272,6 +273,12 @@ final class VideoStream: NSObject, AVAssetResourceLoaderDelegate, URLSessionData
         }
         let count = layout.prefetchCount(playing: playing, limit: lookAhead, index: first,
                                          received: cache[first]?.count ?? 0)
+        // When crossing a boundary the old second prefetch becomes the
+        // immediate successor. Keep it rather than restarting it at 60%.
+        if playing, lookAhead > 0, cache[first + 1]?.complete == false,
+           wanted.count < 3, !wanted.contains(first + 1) {
+            wanted.append(first + 1)
+        }
         if count > 0 {
             for next in (first + 1)..<(first + 1 + count)
                 where !wanted.contains(next) && !speculativeFailures.contains(next) && wanted.count < 3 {
@@ -284,7 +291,8 @@ final class VideoStream: NSObject, AVAssetResourceLoaderDelegate, URLSessionData
         }
         for i in wanted {
             if let slot = cache[i] {
-                slot.task?.priority = needed.contains(i) ? URLSessionTask.highPriority : URLSessionTask.lowPriority
+                let priority = needed.contains(i) ? URLSessionTask.highPriority : URLSessionTask.lowPriority
+                if let task = slot.task, task.priority != priority { task.priority = priority }
                 continue
             }
             if cache.count >= capacity, let victim = order.first(where: { !wanted.contains($0) }) { discard(victim) }
@@ -303,11 +311,12 @@ final class VideoStream: NSObject, AVAssetResourceLoaderDelegate, URLSessionData
         cache[index] = slot
         touch(index)
         let resolve = self.resolve
-        slot.resolver = Task { [weak self, weak slot] in
+        let id = slot.id
+        slot.resolver = Task { [weak self] in
             let url = try? await resolve(index)
-            guard !Task.isCancelled, let self, let slot else { return }
+            guard !Task.isCancelled, let self else { return }
             self.queue.async {
-                guard !self.closed, self.cache[index] === slot else { return }
+                guard !self.closed, let slot = self.cache[index], slot.id == id else { return }
                 guard let url else { self.fail(index); return }
                 if self.session == nil {
                     let delegateQueue = OperationQueue()
@@ -338,8 +347,8 @@ final class VideoStream: NSObject, AVAssetResourceLoaderDelegate, URLSessionData
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URL,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
     }
 
