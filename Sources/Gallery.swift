@@ -1915,13 +1915,13 @@ struct ViewerPage: View {
                 }
             )
             .tint(.white)
+            .accessibilityLabel("Posisi video")
             Text("-\(Self.formatClock(max(videoMonitor.duration - videoMonitor.progress * videoMonitor.duration, 0)))")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.white)
                 .frame(minWidth: 44, alignment: .leading)
         }
         .shadow(color: .black.opacity(0.5), radius: 4, x: 0, y: 1)
-        .accessibilityLabel("Posisi video")
     }
 
     private static func formatClock(_ seconds: Double) -> String {
