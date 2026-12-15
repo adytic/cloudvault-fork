@@ -898,8 +898,7 @@ struct TelegramAPI {
 
     // Kirim body yang sudah disiapkan lewat sesi bersama dengan streaming
     // dari file. Progress melaporkan byte body terkirim dan totalnya.
-    func sendPreparedDocument(_ prepared: PreparedDocumentUpload,
-                              progress: @escaping (Int64, Int64) -> Void) async throws -> TelegramMessage {
+    func documentRequest(_ prepared: PreparedDocumentUpload) -> URLRequest {
         var request = URLRequest(url: url("sendDocument"))
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(prepared.boundary)",
@@ -907,8 +906,18 @@ struct TelegramAPI {
         // Bukan 3600 detik lagi: potongan 19 MB yang sehat selesai jauh
         // di bawah ini, dan watchdog kemacetan menangani sisanya.
         request.timeoutInterval = 600
+        return request
+    }
+
+    func sendPreparedDocument(_ prepared: PreparedDocumentUpload,
+                              progress: @escaping (Int64, Int64) -> Void) async throws -> TelegramMessage {
+        let request = documentRequest(prepared)
         let data = try await UploadSessionManager.shared.upload(
             request: request, fromFile: prepared.bodyURL, progress: progress)
+        return try Self.decodeDocument(data)
+    }
+
+    static func decodeDocument(_ data: Data) throws -> TelegramMessage {
         let decoded = try JSONDecoder().decode(TelegramResponse<TelegramMessage>.self, from: data)
         guard decoded.ok, let result = decoded.result else {
             if let rateLimit = decoded.rateLimitError { throw rateLimit }

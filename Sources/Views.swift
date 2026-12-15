@@ -1,4 +1,5 @@
 import SwiftUI
+import ActivityKit
 import PhotosUI
 import Photos
 import UniformTypeIdentifiers
@@ -753,6 +754,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            BackgroundSettings()
             PhotoSettingsSection()
             VideoSettingsSection()
             Section("Upload otomatis") {
@@ -789,7 +791,7 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 photoAuthRow
-                Text("iOS tidak menjamin upload berjalan real-time di background. Antrean dilanjutkan saat app dibuka, saat foto baru masuk selagi app hidup, atau saat iOS memberi waktu background lewat tugas terjadwal.")
+                Text("iOS menentukan kapan galeri dipindai. Pengiriman yang sudah diserahkan ke iOS bisa berlanjut saat aplikasi ditinggalkan. Jika aplikasi ditutup paksa, buka lagi untuk melanjutkan.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -1057,6 +1059,39 @@ private struct PhotoSettingsSection: View {
             Text("Foto dan Live Photo")
         } footer: {
             Text("Saat dibuka, foto hingga 80 MB dimuat otomatis, termasuk video pasangan. Data seluler bisa terpakai. Cache otomatis dibatasi 200 MB. Matikan untuk memuat secara manual.")
+        }
+    }
+}
+
+private struct BackgroundSettings: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("backup.activity") private var enabled = true
+    @State private var allowed = ActivityAuthorizationInfo().areActivitiesEnabled
+    @State private var refresh = UIApplication.shared.backgroundRefreshStatus == .available
+
+    var body: some View {
+        Section {
+            Toggle("Live Activity cadangan", isOn: $enabled)
+                .onChange(of: enabled) { _, _ in
+                    store.activityNotice = nil
+                    BackupActivity.shared.refresh(store)
+                }
+            LabeledContent("Penyegaran latar belakang", value: refresh ? "Tersedia" : "Dibatasi")
+            if enabled && !allowed {
+                Text("Live Activity dinonaktifkan di iOS. Periksa izin aplikasi di Pengaturan.")
+            }
+            if let notice = store.activityNotice { Text(notice).font(.footnote) }
+        } header: {
+            Text("Cadangan latar belakang")
+        } footer: {
+            Text("Mulai pencadangan saat CloudVault terbuka untuk menampilkan progres di Layar Terkunci dan Dynamic Island. Nama file disembunyikan. Persentase dihitung per item.")
+        }
+        .onChange(of: phase) { _, value in
+            if value == .active {
+                allowed = ActivityAuthorizationInfo().areActivitiesEnabled
+                refresh = UIApplication.shared.backgroundRefreshStatus == .available
+            }
         }
     }
 }

@@ -9,8 +9,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "1.9.2"
-    CURRENT_PROJECT_VERSION: "29"
+    MARKETING_VERSION: "1.10.0"
+    CURRENT_PROJECT_VERSION: "30"
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1,2"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
@@ -25,6 +25,8 @@ targets:
       - path: Resources/Assets.xcassets
         buildPhase: resources
     dependencies:
+      - target: BackupWidget
+        embed: true
       - target: CloudVaultShare
         embed: true
     settings:
@@ -52,6 +54,21 @@ targets:
         PRODUCT_NAME: CloudVaultShare
         GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: ShareExtension/CloudVaultShare.entitlements
+        SKIP_INSTALL: YES
+
+  BackupWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: BackupWidget/BackupWidget.swift
+      - path: Sources/BackupAttributes.swift
+    settings:
+      base:
+        INFOPLIST_FILE: BackupWidget/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.adit.cloudvaultfork.backup
+        PRODUCT_NAME: BackupWidget
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
 
   NavigationUITests:

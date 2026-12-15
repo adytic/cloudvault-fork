@@ -4,11 +4,13 @@ import CryptoKit
 
 @main
 struct CloudVaultForkApp: App {
+    @UIApplicationDelegateAdaptor(BackupAppDelegate.self) private var appDelegate
     @StateObject private var store = Store.shared
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         BackgroundScheduler.register()
+        Task { await BackupTransport.shared.restore() }
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-NavigationFixture") {
             Store.shared.loadNavigationFixture()
@@ -26,7 +28,7 @@ struct CloudVaultForkApp: App {
                     } else if phase == .background {
                         // Selalu jadwalkan agar file dari share sheet
                         // ikut terimpor dan terupload di latar belakang.
-                        BackgroundScheduler.schedule()
+                        BackgroundScheduler.enteringBackground(store)
                     }
                 }
         }

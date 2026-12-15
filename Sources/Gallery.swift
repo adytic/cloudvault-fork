@@ -224,6 +224,34 @@ final class VideoPlaybackMonitor: ObservableObject {
     private weak var player: AVPlayer?
 
     @Published var buffering = false
+    @Published var sample: VideoStream.Sample?
+    @Published var ahead: Double = 0
+    @Published var bufferGoal: Double = 0
+    private var sampling: Task<Void, Never>?
+
+    // AVPlayer may stop periodic time callbacks during a stall. Sample its
+    // ranges even while waiting, independently of bytes downloaded for prefetch.
+    private func observeBuffer(_ stream: VideoStream, player: AVPlayer) {
+        sampling = Task { @MainActor [weak self, weak player] in
+            while !Task.isCancelled {
+                let value = await stream.snapshot()
+                guard let self, let player, self.player === player, !Task.isCancelled,
+                      let item = player.currentItem else { return }
+                if self.sample != value { self.sample = value }
+                let now = player.currentTime().seconds
+                let total = item.duration.seconds
+                let ranges = item.loadedTimeRanges.map { range in
+                    (range.timeRangeValue.start.seconds, range.timeRangeValue.end.seconds)
+                }
+                let seconds = TransferMetrics.buffered(at: now, duration: total, ranges: ranges)
+                let goal = total.isFinite && now.isFinite ? max(0, min(8, total - now)) : 0
+                if self.ahead != seconds { self.ahead = seconds }
+                if self.bufferGoal != goal { self.bufferGoal = goal }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+
     @Published var failed = false
     private(set) var stream: VideoStream?
     private var status: NSKeyValueObservation?
@@ -235,6 +263,7 @@ final class VideoPlaybackMonitor: ObservableObject {
         detach()
         self.player = player
         self.stream = stream
+        if let stream { observeBuffer(stream, player: player) }
         progress = 0
         duration = 0
         isPlaying = false
@@ -302,6 +331,9 @@ final class VideoPlaybackMonitor: ObservableObject {
         control = nil
         if let failure { NotificationCenter.default.removeObserver(failure) }
         failure = nil
+        sampling?.cancel()
+        sampling = nil
+        if sample != nil { sample = nil; ahead = 0; bufferGoal = 0 }
         stream?.close()
         stream = nil
         if let timeObserver, let player {
@@ -1248,6 +1280,7 @@ struct ViewerPage: View {
                     photoStatus.padding(.horizontal, 18).padding(.bottom, 10)
                     if let player {
                         if videoMonitor.stream != nil {
+                            if !videoMonitor.buffering { bufferStatus }
                             Button {
                                 stopStream()
                                 Task { await playVideo() }
@@ -1330,9 +1363,12 @@ struct ViewerPage: View {
                 PlayerLayerView(player: player)
                     .overlay {
                         if videoMonitor.buffering {
-                            ProgressView("Memuat video…").tint(.white).foregroundStyle(.white)
-                                .padding(12).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 16))
-                                .offset(y: -100).allowsHitTesting(false)
+                            if videoMonitor.stream != nil {
+                                bufferStatus.offset(y: -100).allowsHitTesting(false)
+                            } else {
+                                ProgressView("Memuat video…").tint(.white).foregroundStyle(.white)
+                                    .offset(y: -100).allowsHitTesting(false)
+                            }
                         }
                     }
             } else {
@@ -1780,6 +1816,43 @@ struct ViewerPage: View {
             .accessibilityLabel("Maju 10 detik")
         }
         .shadow(color: .black.opacity(0.4), radius: 6, x: 0, y: 2)
+    }
+
+    private var bufferStatus: some View {
+        let goal = videoMonitor.bufferGoal
+        let ahead = videoMonitor.ahead
+        let loading = videoMonitor.buffering
+        return VStack(spacing: 6) {
+            HStack {
+                Label(loading ? "Memuat video" : "Buffer", systemImage: "waveform")
+                Spacer()
+                if let sample = videoMonitor.sample {
+                    Text("\(formatBytes(sample.bytesPerSecond))/dtk")
+                }
+            }
+            .font(.caption.weight(.semibold))
+            if goal > 0 {
+                ProgressView(value: min(ahead, goal), total: goal).tint(.cyan)
+                HStack {
+                    Text("\(ahead, specifier: "%.1f") dtk siap diputar")
+                    Spacer()
+                    Text("Target \(goal, specifier: "%.1f") dtk")
+                }
+            } else if loading {
+                ProgressView().tint(.white)
+            }
+            if let sample = videoMonitor.sample {
+                HStack {
+                    Text("Cache \(formatBytes(sample.cached)) / \(formatBytes(sample.total))")
+                    Spacer()
+                    Text("\(sample.completeParts)/\(sample.parts) bagian")
+                }.foregroundStyle(.white.opacity(0.8))
+            }
+        }
+        .font(.caption2).monospacedDigit().foregroundStyle(.white)
+        .padding(12).frame(maxWidth: 330)
+        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 16)
     }
 
     private func videoScrubberRow(player: AVPlayer) -> some View {

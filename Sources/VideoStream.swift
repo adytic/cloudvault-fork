@@ -61,6 +61,35 @@ final class VideoStream: NSObject, AVAssetResourceLoaderDelegate, URLSessionData
     private var closed = false
     private var speculativeFailures = Set<Int>()
     let asset: AVURLAsset
+    private var received: Int64 = 0
+    private var measured: Int64 = 0
+    private var lastSample = ProcessInfo.processInfo.systemUptime
+    private var speed: Int64 = 0
+
+    struct Sample: Equatable {
+        let cached: Int64
+        let total: Int64
+        let bytesPerSecond: Int64
+        let completeParts: Int
+        let parts: Int
+    }
+
+    func snapshot() async -> Sample {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - lastSample >= 0.95 {
+                    speed = Int64(Double(received - measured) / (now - lastSample))
+                    measured = received
+                    lastSample = now
+                }
+                continuation.resume(returning: Sample(
+                    cached: cache.values.reduce(Int64(0)) { $0 + $1.count },
+                    total: layout.total, bytesPerSecond: speed,
+                    completeParts: cache.values.filter { $0.complete }.count, parts: layout.sizes.count))
+            }
+        }
+    }
 
     private final class Slot {
         let file: FileHandle
@@ -275,6 +304,7 @@ final class VideoStream: NSObject, AVAssetResourceLoaderDelegate, URLSessionData
             guard Int64(data.count) <= layout.sizes[index] - slot.count else { throw VideoStreamError.invalidLength }
             try slot.file.seek(toOffset: UInt64(slot.count))
             try slot.file.write(contentsOf: data)
+            received += Int64(data.count)
             slot.count += Int64(data.count)
             pump()
         } catch { fail(index) }

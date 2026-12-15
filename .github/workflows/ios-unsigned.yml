@@ -2,10 +2,11 @@ name: iOS unsigned IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10, ios/optional-key-1.8.11, ios/streaming-1.9.0, ios/live-photo-1.9.1, ios/info-1.9.2]
+    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10, ios/optional-key-1.8.11, ios/streaming-1.9.0, ios/live-photo-1.9.1, ios/info-1.9.2, ios/background-1.10.0]
     tags: ['ios-v*']
     paths:
       - 'Sources/**'
+      - 'BackupWidget/**'
       - 'Resources/**'
       - 'ShareExtension/**'
       - 'project.yml'
@@ -40,6 +41,10 @@ jobs:
         run: |
           swiftc Sources/VideoStream.swift Tests/MotionFixture.swift Tests/VideoStreamTests.swift -o "$RUNNER_TEMP/stream-tests"
           "$RUNNER_TEMP/stream-tests"
+      - name: Check progress and disjoint video buffer ranges
+        run: |
+          swiftc Sources/TransferMetrics.swift Tests/TransferMetricsTests.swift -o "$RUNNER_TEMP/metrics"
+          "$RUNNER_TEMP/metrics"
       - name: Generate project and build for iPhone
         run: |
           set -euo pipefail
@@ -58,6 +63,9 @@ jobs:
           ditto build/Build/Products/Release-iphoneos/CloudVaultFork.app "$app"
           test -x "$app/CloudVaultFork"
           test -x "$app/PlugIns/CloudVaultShare.appex/CloudVaultShare"
+          test -x "$app/PlugIns/BackupWidget.appex/BackupWidget"
+          test "$(plutil -extract NSSupportsLiveActivities raw "$app/Info.plist")" = true
+          test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$app/PlugIns/BackupWidget.appex/Info.plist")" = com.apple.widgetkit-extension
           ditto -c -k --keepParent Payload CloudVaultFork-unsigned.ipa
           unzip -tq CloudVaultFork-unsigned.ipa
           shasum -a 256 CloudVaultFork-unsigned.ipa > SHA256SUMS.txt

@@ -410,18 +410,21 @@ final class Store: ObservableObject {
         LocalFiles.protect(url)
     }
 
-    func saveIndex() {
+    @discardableResult
+    func saveIndex() -> Bool {
         #if DEBUG && targetEnvironment(simulator)
-        if !fixtureDocuments.isEmpty { return }
+        if !fixtureDocuments.isEmpty { return false }
         #endif
-        guard !indexLoadFailed else { return }
-        guard let data = try? JSONEncoder().encode(items) else { return }
+        guard !indexLoadFailed else { return false }
+        guard let data = try? JSONEncoder().encode(items) else { return false }
         do {
             try data.write(to: LocalFiles.indexURL, options: [.atomic, .completeFileProtection])
         } catch {
             statusMessage = "Gagal menyimpan indeks lokal. Periksa ruang perangkat."
+            return false
         }
         indexBackup.changed(self)
+        return true
     }
 
     private func loadFolders() {
@@ -719,6 +722,8 @@ final class Store: ObservableObject {
     }
 
     func disconnect() {
+        try? FileManager.default.removeItem(at: receiptFolder)
+        BackupTransport.shared.cancelRestored()
         indexBackup.stop()
         foldersLoadFailed = false
         uploadPaused = false
@@ -880,6 +885,7 @@ final class Store: ObservableObject {
         known.formUnion(sessionExcludedLocalIds)
         var newItems: [VaultItem] = []
         fetch.enumerateObjects { asset, _, _ in
+            if Task.isCancelled { return }
             if known.contains(asset.localIdentifier) { return }
             let resources = PHAssetResource.assetResources(for: asset)
             let primary = resources.first { $0.type == .photo || $0.type == .video } ?? resources.first
@@ -915,6 +921,108 @@ final class Store: ObservableObject {
 
     // MARK: Antrean upload
 
+    @Published var activityNotice: String?
+    var hasRestoredUploads: Bool { BackupTransport.shared.hasRestored }
+    private var receiptFolder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("TransferReceipts", isDirectory: true)
+    }
+
+    // Receipts contain no bot token or media. Keep them until a protected
+    // index write succeeds, including completions received while locked.
+    func acceptReceipt(_ receipt: UploadReceipt) {
+        guard channelId == receipt.ticket.channel else { return }
+        let folder = receiptFolder
+        let url = folder.appendingPathComponent(UUID().uuidString + ".json")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+            try JSONEncoder().encode(receipt).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            activityNotice = "Bukti unggahan belum tersimpan. Periksa ruang perangkat."
+        }
+        applyReceipt(receipt, at: url)
+    }
+
+    private func applyReceipt(_ receipt: UploadReceipt, at url: URL) {
+        guard !indexLoadFailed else { return }
+        let ticket = receipt.ticket
+        guard ticket.channel == channelId, let i = items.firstIndex(where: { $0.id == ticket.item }),
+              ticket.fingerprint == (ticket.paired ? items[i].livePhoto?.sha256 : items[i].sha256),
+              !ticket.paired || items[i].livePhoto != nil else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        var stored = items[i]
+        let part = VaultPart(index: ticket.index, messageId: receipt.message, telegramFileId: receipt.file,
+                             size: ticket.size, botId: ticket.bot, botUsername: ticket.username)
+        var parts = (ticket.paired ? stored.livePhoto?.parts : stored.parts) ?? []
+        if !parts.contains(where: { $0.index == ticket.index }) {
+            parts.append(part)
+            parts.sort { $0.index < $1.index }
+            if ticket.paired {
+                stored.livePhoto?.parts = parts
+                if ticket.index == 0 {
+                    stored.livePhoto?.telegramMessageId = receipt.message
+                    stored.livePhoto?.telegramFileId = receipt.file
+                    stored.livePhoto?.botId = ticket.bot
+                    stored.livePhoto?.botUsername = ticket.username
+                }
+            } else {
+                stored.parts = parts
+                if ticket.index == 0 {
+                    stored.telegramMessageId = receipt.message
+                    stored.telegramFileId = receipt.file
+                    stored.botId = ticket.bot
+                    stored.botUsername = ticket.username
+                    if let thumb = receipt.thumbnail { stored.thumbnailFileId = thumb }
+                }
+            }
+        }
+        func complete(_ parts: [VaultPart]?, _ size: Int64) -> Bool {
+            size > 0 && PhotoRecovery.valid((parts ?? []).map { ($0.index, $0.size, $0.telegramFileId) }, expected: size)
+        }
+        if activeItemTasks[ticket.item] == nil, stored.status == .waiting,
+           complete(stored.parts, stored.primaryFileSize),
+           stored.livePhoto.map({ complete($0.parts, $0.fileSize) }) ?? true {
+            stored.status = .done
+            stored.errorMessage = nil
+            transfers.complete(itemId: ticket.item, direction: .upload)
+        }
+        items[i] = stored
+        if UIApplication.shared.isProtectedDataAvailable, saveIndex() {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    func unlockUploads() {
+        guard UIApplication.shared.isProtectedDataAvailable else { return }
+        if indexLoadFailed {
+            loadIndex()
+            guard !indexLoadFailed else { return }
+            for i in items.indices where items[i].status == .uploading && activeItemTasks[items[i].id] == nil {
+                items[i].status = .waiting
+            }
+            seedUploadTransferStates()
+        }
+        if !isConnected && !channelId.isEmpty && token != nil {
+            isConnected = true
+            loadBots()
+            if autoEnabled { registerPhotoObserver() }
+        }
+        if let files = try? FileManager.default.contentsOfDirectory(at: receiptFolder, includingPropertiesForKeys: nil) {
+            for url in files where url.pathExtension == "json" {
+                if let bytes = try? Data(contentsOf: url),
+                   let receipt = try? JSONDecoder().decode(UploadReceipt.self, from: bytes) {
+                    applyReceipt(receipt, at: url)
+                }
+            }
+        }
+        processQueue()
+        BackupActivity.shared.watch(self)
+    }
+
+
     func processQueue() {
         guard isConnected, !uploadPaused, !isClearingQueue else { return }
         stopRequested = false
@@ -926,6 +1034,11 @@ final class Store: ObservableObject {
     // item yang sama tidak pernah terlaunch dua kali. Selesainya satu item
     // memicu peluncuran item berikutnya.
     private func scheduleNext() {
+        defer {
+            BackupActivity.shared.watch(self)
+            if !isProcessing && !isScanning { BackgroundScheduler.finishGrace() }
+        }
+        guard BackupTransport.shared.ready, !indexLoadFailed, UIApplication.shared.isProtectedDataAvailable else { return }
         guard isConnected, !uploadPaused, !isClearingQueue else {
             isProcessing = !activeItemTasks.isEmpty
             return
@@ -959,6 +1072,7 @@ final class Store: ObservableObject {
     }
 
     func pauseAllUploads() {
+        BackupTransport.shared.cancelRestored()
         uploadPaused = true
         defaults.set(true, forKey: "uploadPaused")
         // Membatalkan semua transfer yang sedang berjalan; potongan yang
@@ -967,6 +1081,7 @@ final class Store: ObservableObject {
     }
 
     func stopUploads() {
+        BackupTransport.shared.cancelRestored()
         // Berhenti: sesi saat ini dihentikan, item tetap di antrean dan
         // antrean tidak jalan lagi sampai Lanjutkan ditekan.
         stopRequested = true
@@ -992,6 +1107,7 @@ final class Store: ObservableObject {
     }
 
     func pauseItem(_ item: VaultItem) {
+        BackupTransport.shared.cancelRestored(item.id)
         individuallyPausedIds.insert(item.id)
         persistPausedIds()
         if let task = activeItemTasks[item.id] {
@@ -1022,6 +1138,7 @@ final class Store: ObservableObject {
     }
 
     func cancelItem(_ item: VaultItem) {
+        BackupTransport.shared.cancelRestored(item.id)
         if let task = activeItemTasks[item.id] {
             cancelRequestedIds.insert(item.id)
             task.cancel()
@@ -1038,7 +1155,7 @@ final class Store: ObservableObject {
         let waiting = items.filter { $0.status == .waiting }
             .sorted { $0.createdAt > $1.createdAt }
         for item in waiting {
-            if activeItemTasks[item.id] != nil { continue }
+            if activeItemTasks[item.id] != nil || BackupTransport.shared.owns(item.id) { continue }
             if let notBefore = retryNotBefore[item.id], notBefore > Date() { continue }
             if item.source == "auto" {
                 if !autoEnabled { continue }
@@ -1182,7 +1299,11 @@ final class Store: ObservableObject {
                                partCount: progressParts, totalBytes: progressSize)
             transferStarted(itemId: itemId)
             do {
-                let message = try await sendAPI.sendPreparedDocument(prepared) { [weak self] sent, total in
+                let ticket = UploadTicket(item: itemId, channel: channel, index: index,
+                    paired: paired, size: partSize, bot: chosenBotId, username: chosenBot?.username,
+                    fingerprint: paired ? item.livePhoto?.sha256 : item.sha256,
+                    body: prepared.bodyURL.lastPathComponent, wifiOnly: item.source == "auto" && wifiOnly)
+                _ = try await BackupTransport.shared.upload(prepared, api: sendAPI, ticket: ticket) { [weak self] sent, total in
                     guard total > 0 else { return }
                     let partSent = min(partSize, Int64(Double(sent) / Double(total) * Double(partSize)))
                     Task { @MainActor in
@@ -1193,58 +1314,9 @@ final class Store: ObservableObject {
                                                  displayIndex: displayOffset + index)
                     }
                 }
-                // Periksa file_id sebelum melepas gerbang: bila
-                // pemeriksaan ini melempar setelah release, catch di
-                // bawah akan melepas slot yang sama untuk kedua kalinya
-                // dan izin transfer jadi dobel.
-                guard let fileId = message.bestFileId else {
-                    throw VaultError.message("Telegram tidak mengembalikan file_id untuk bagian \(index + 1).")
-                }
                 transferEnded(itemId: itemId)
                 await sendGate.noteSuccess(botId: chosenBotId)
                 await sendGate.release()
-                // Catat segera agar jeda/batal/retry tidak mengirim ulang
-                // potongan yang sudah sampai.
-                mutateItem(itemId) { stored in
-                    let part = VaultPart(
-                        index: index, messageId: message.messageId,
-                        telegramFileId: fileId, size: partSize,
-                        botId: chosenBotId,
-                        botUsername: chosenBot?.username)
-                    if paired {
-                        if var live = stored.livePhoto {
-                            var parts = live.parts ?? []
-                            if !parts.contains(where: { $0.index == index }) {
-                                parts.append(part)
-                                parts.sort { $0.index < $1.index }
-                                live.parts = parts
-                            }
-                            if index == 0 {
-                                live.telegramMessageId = message.messageId
-                                live.telegramFileId = fileId
-                                live.botId = chosenBotId
-                                live.botUsername = chosenBot?.username
-                            }
-                            stored.livePhoto = live
-                        }
-                    } else {
-                        var parts = stored.parts ?? []
-                        if !parts.contains(where: { $0.index == index }) {
-                            parts.append(part)
-                            parts.sort { $0.index < $1.index }
-                            stored.parts = parts
-                        }
-                        if index == 0 {
-                            stored.telegramMessageId = message.messageId
-                            stored.telegramFileId = fileId
-                            stored.botId = chosenBotId
-                            stored.botUsername = chosenBot?.username
-                            if let thumbId = message.bestThumbnailFileId {
-                                stored.thumbnailFileId = thumbId
-                            }
-                        }
-                    }
-                }
                 recordPartProgress(itemId: itemId, partIndex: partKey,
                                    partSent: partSize,
                                    totalParts: progressParts, size: progressSize,
@@ -3011,7 +3083,9 @@ final class Store: ObservableObject {
     }
 
     func onForeground() {
-        if indexLoadFailed { loadIndex() }
+        BackgroundScheduler.finishGrace()
+        unlockUploads()
+        guard !indexLoadFailed else { return }
         expireTrash()
         importShareInbox()
         refreshPhotoAuth()
@@ -3283,28 +3357,46 @@ enum BackgroundScheduler {
         try? BGTaskScheduler.shared.submit(refresh)
     }
 
-    private static func handle(_ task: BGTask) {
+    @MainActor private static var grace: UIBackgroundTaskIdentifier = .invalid
+
+    @MainActor static func enteringBackground(_ store: Store) {
         schedule()
+        guard store.isProcessing || store.isScanning, grace == .invalid else { return }
+        grace = UIApplication.shared.beginBackgroundTask(withName: "Siapkan cadangan") {
+            Task { @MainActor in finishGrace() }
+        }
+    }
+
+    @MainActor static func finishGrace() {
+        guard grace != .invalid else { return }
+        let id = grace
+        grace = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
+    private static func handle(_ task: BGTask) {
+        // One owner completes the task. Expiration cancels the scheduler,
+        // not the file transfers already handed to the system.
         let work = Task { @MainActor in
+            schedule()
             let store = Store.shared
+            guard UIApplication.shared.isProtectedDataAvailable else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            store.unlockUploads()
             store.importShareInbox()
-            if store.isConnected {
-                store.processQueue()
-            }
-            if store.autoEnabled && store.isConnected {
+            if !Task.isCancelled && store.autoEnabled && store.isConnected {
                 await store.scanPhotoLibrary()
-                store.processQueue()
             }
-            if store.isConnected {
-                // Beri antrean waktu jalan selama iOS mengizinkan,
-                // termasuk file dari share sheet.
-                try? await Task.sleep(nanoseconds: 25 * 1_000_000_000)
+            if !Task.isCancelled { store.processQueue() }
+            if task is BGProcessingTask {
+                while !Task.isCancelled && (store.isProcessing || store.isScanning || !BackupTransport.shared.ready) {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
             }
-            task.setTaskCompleted(success: true)
+            task.setTaskCompleted(success: !Task.isCancelled)
         }
-        task.expirationHandler = {
-            work.cancel()
-            task.setTaskCompleted(success: false)
-        }
+        task.expirationHandler = { work.cancel() }
     }
 }
