@@ -228,6 +228,9 @@ final class VideoPlaybackMonitor: ObservableObject {
     @Published var ahead: Double = 0
     @Published var bufferGoal: Double = 0
     private var sampling: Task<Void, Never>?
+    private var started = false
+    private var requestedEarlyStart = false
+    private var resuming = false
 
     // AVPlayer may stop periodic time callbacks during a stall. Sample its
     // ranges even while waiting, independently of bytes downloaded for prefetch.
@@ -244,10 +247,21 @@ final class VideoPlaybackMonitor: ObservableObject {
                     (range.timeRangeValue.start.seconds, range.timeRangeValue.end.seconds)
                 }
                 let seconds = TransferMetrics.buffered(at: now, duration: total, ranges: ranges)
-                let goal = total.isFinite && now.isFinite ? max(0, min(8, total - now)) : 0
+                if total.isFinite, total > 0, self.duration != total { self.duration = total }
+                let target = self.started ? TransferMetrics.cruisingSeconds : TransferMetrics.startupSeconds
+                let goal = total.isFinite && now.isFinite ? max(0, min(target, total - now)) : 0
+                // Bypass conservative startup estimates only once. Never override
+                // a pause, a pending resume seek, or AVPlayer's stall recovery.
+                if !self.started, !self.requestedEarlyStart, !self.scrubbing, !self.resuming,
+                   TransferMetrics.canStart(waiting: player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                                            ready: item.status == .readyToPlay && !item.isPlaybackBufferEmpty,
+                                            ahead: seconds, remaining: total - now) {
+                    self.requestedEarlyStart = true
+                    player.playImmediately(atRate: 1)
+                }
                 if self.ahead != seconds { self.ahead = seconds }
                 if self.bufferGoal != goal { self.bufferGoal = goal }
-                try? await Task.sleep(nanoseconds: 500_000_000)
+                try? await Task.sleep(nanoseconds: self.started ? 500_000_000 : 150_000_000)
             }
         }
     }
@@ -263,6 +277,9 @@ final class VideoPlaybackMonitor: ObservableObject {
         detach()
         self.player = player
         self.stream = stream
+        started = false
+        requestedEarlyStart = false
+        resuming = false
         if let stream { observeBuffer(stream, player: player) }
         progress = 0
         duration = 0
@@ -276,6 +293,12 @@ final class VideoPlaybackMonitor: ObservableObject {
                 guard let self, let observed, self.player === observed else { return }
                 self.buffering = observed.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 self.isPlaying = observed.timeControlStatus != .paused
+                let running = observed.timeControlStatus == .playing
+                self.stream?.setPlaying(running)
+                if running, self.stream != nil, !self.started {
+                    self.started = true
+                    observed.currentItem?.preferredForwardBufferDuration = TransferMetrics.cruisingSeconds
+                }
             }
         }
         status = player.currentItem?.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
@@ -286,7 +309,13 @@ final class VideoPlaybackMonitor: ObservableObject {
                 if state == .readyToPlay, let key = self.resumeKey {
                     let start = UserDefaults.standard.double(forKey: key)
                     if start >= 5, start < item.duration.seconds - 5 {
-                        self.player?.seek(to: CMTime(seconds: start, preferredTimescale: 600))
+                        self.resuming = true
+                        self.player?.seek(to: CMTime(seconds: start, preferredTimescale: 600)) { [weak self] _ in
+                            DispatchQueue.main.async {
+                                guard let self, self.player?.currentItem === item else { return }
+                                self.resuming = false
+                            }
+                        }
                     }
                 }
             }
@@ -1237,6 +1266,7 @@ struct ViewerPage: View {
     @State private var photoGeneration = UUID()
     @AppStorage("gallery.autoPhotos") private var autoPhotos = true
     @AppStorage("stream.enabled") private var streaming = true
+    @AppStorage("stream.showBuffer") private var showBuffer = true
     @AppStorage("stream.prefetch") private var prefetch = 2
     @AppStorage("stream.cache") private var cacheMB = 250
     @AppStorage("stream.resume") private var resume = true
@@ -1280,7 +1310,11 @@ struct ViewerPage: View {
                     photoStatus.padding(.horizontal, 18).padding(.bottom, 10)
                     if let player {
                         if videoMonitor.stream != nil {
-                            if !videoMonitor.buffering { bufferStatus }
+                            if showBuffer {
+                                bufferStatus.padding(.bottom, 6)
+                            } else if videoMonitor.buffering {
+                                ProgressView().controlSize(.small).tint(.white).padding(.bottom, 6)
+                            }
                             Button {
                                 stopStream()
                                 Task { await playVideo() }
@@ -1362,13 +1396,9 @@ struct ViewerPage: View {
             if let player {
                 PlayerLayerView(player: player)
                     .overlay {
-                        if videoMonitor.buffering {
-                            if videoMonitor.stream != nil {
-                                bufferStatus.offset(y: -100).allowsHitTesting(false)
-                            } else {
-                                ProgressView("Memuat video…").tint(.white).foregroundStyle(.white)
-                                    .offset(y: -100).allowsHitTesting(false)
-                            }
+                        if videoMonitor.buffering, videoMonitor.stream == nil {
+                            ProgressView("Memuat video…").tint(.white).foregroundStyle(.white)
+                                .offset(y: -100).allowsHitTesting(false)
                         }
                     }
             } else {
@@ -1639,6 +1669,21 @@ struct ViewerPage: View {
                 livePill
             }
             Spacer()
+            if videoMonitor.stream != nil {
+                Button {
+                    showBuffer.toggle()
+                } label: {
+                    Image(systemName: "waveform")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(showBuffer ? Color.cyan : Color.white)
+                        .frame(width: 34, height: 34)
+                        .cloudVaultLiquidGlass(in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(showBuffer ? "Sembunyikan info buffer" : "Tampilkan info buffer")
+                .accessibilityIdentifier("stream.buffer.toggle")
+            }
             sourceBadge
         }
     }
@@ -1821,38 +1866,32 @@ struct ViewerPage: View {
     private var bufferStatus: some View {
         let goal = videoMonitor.bufferGoal
         let ahead = videoMonitor.ahead
-        let loading = videoMonitor.buffering
-        return VStack(spacing: 6) {
-            HStack {
-                Label(loading ? "Memuat video" : "Buffer", systemImage: "waveform")
-                Spacer()
+        return VStack(spacing: 3) {
+            HStack(spacing: 6) {
+                if videoMonitor.buffering {
+                    ProgressView().controlSize(.mini).tint(.white)
+                }
+                Text("Buffer \(ahead, specifier: "%.1f") dtk")
                 if let sample = videoMonitor.sample {
-                    Text("\(formatBytes(sample.bytesPerSecond))/dtk")
+                    Text("· \(formatBytes(sample.bytesPerSecond))/dtk")
+                    Text("· \(formatBytes(sample.cached))")
+                        .accessibilityLabel("Cache \(formatBytes(sample.cached)) dari \(formatBytes(sample.total)), \(sample.completeParts) dari \(sample.parts) bagian lengkap")
                 }
             }
-            .font(.caption.weight(.semibold))
+            .lineLimit(1).minimumScaleFactor(0.75)
+            .shadow(color: .black.opacity(0.85), radius: 2, y: 1)
             if goal > 0 {
-                ProgressView(value: min(ahead, goal), total: goal).tint(.cyan)
-                HStack {
-                    Text("\(ahead, specifier: "%.1f") dtk siap diputar")
-                    Spacer()
-                    Text("Target \(goal, specifier: "%.1f") dtk")
-                }
-            } else if loading {
-                ProgressView().tint(.white)
-            }
-            if let sample = videoMonitor.sample {
-                HStack {
-                    Text("Cache \(formatBytes(sample.cached)) / \(formatBytes(sample.total))")
-                    Spacer()
-                    Text("\(sample.completeParts)/\(sample.parts) bagian")
-                }.foregroundStyle(.white.opacity(0.8))
+                ProgressView(value: min(ahead, goal), total: goal)
+                    .progressViewStyle(.linear).tint(.cyan)
+                    .accessibilityLabel("Progres buffer")
             }
         }
-        .font(.caption2).monospacedDigit().foregroundStyle(.white)
-        .padding(12).frame(maxWidth: 330)
-        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 16))
-        .padding(.horizontal, 16)
+        .font(.caption2.weight(.medium)).monospacedDigit().foregroundStyle(.white)
+        .padding(.horizontal, 10).padding(.vertical, 6).frame(maxWidth: 240)
+        .background(.black.opacity(0.32), in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("stream.buffer.status")
+        .allowsHitTesting(false)
     }
 
     private func videoScrubberRow(player: AVPlayer) -> some View {
@@ -2434,7 +2473,7 @@ struct ViewerPage: View {
         do {
             let source = try store.videoSource(liveItem, prefetch: prefetch, cacheMB: cacheMB)
             let media = AVPlayerItem(asset: source.asset)
-            media.preferredForwardBufferDuration = 8
+            media.preferredForwardBufferDuration = 1.25
             let newPlayer = AVPlayer(playerItem: media)
             videoMonitor.attach(newPlayer, stream: source, resumeID: resume ? item.id : nil)
             player = newPlayer

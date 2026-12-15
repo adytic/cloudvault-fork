@@ -2378,6 +2378,16 @@ final class Store: ObservableObject {
     }
 
     func videoSource(_ item: VaultItem, prefetch: Int, cacheMB: Int) throws -> VideoStream {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-NavigationFixture"), let clip = StreamFixture.movie {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [StreamFixture.self]
+            let size = Int64(clip.count)
+            let layout = try VideoLayout(parts: [(0, 1100), (1, size - 1100)], total: size)
+            return try VideoStream(layout: layout, ext: "mp4", prefetch: prefetch, cacheMB: cacheMB,
+                                   configuration: config) { URL(string: "https://test.invalid/\($0)")! }
+        }
+        #endif
         guard item.kind == .video, item.status == .done else { throw VideoStreamError.unavailable }
         let parts = try documentParts(stored: item.parts, fileSize: item.primaryFileSize,
                                       fileId: item.telegramFileId, messageId: item.telegramMessageId,

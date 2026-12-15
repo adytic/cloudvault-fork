@@ -19,9 +19,17 @@ sedang diproses. Angka terakhir bisa tertunda selama aplikasi ditangguhkan.
 Nama file dan gambar tidak ditampilkan. Saat menandatangani IPA, pertahankan
 dan tanda tangani kedua ekstensi, CloudVaultShare dan BackupWidget.
 
-Pemutar menampilkan detik yang siap diputar dari posisi saat ini, target hingga
-8 detik, kecepatan transfer, ukuran cache dan jumlah bagian lengkap di cache.
-Bagian yang terpisah dari posisi putar tidak menambah durasi siap putar.
+### Pemutaran cepat di iOS 1.10.1
+
+Ketuk ikon gelombang di sebelah Telegram atau buka **Pengaturan → Pemutaran video
+→ Tampilkan info buffer**. Pilihan ini tersimpan. Panel menampilkan durasi siap
+putar, kecepatan unduh dan ukuran cache. Data yang terpisah dari posisi putar
+tidak menambah durasi siap putar.
+
+Jika pemutar sudah siap tetapi masih menunggu, aplikasi mencoba mulai setelah
+tersedia 0,75 detik video berurutan. Setelah mulai, sasaran buffer menjadi
+5 detik. Pemuatan tambahan mengikuti progres bagian yang dibutuhkan. Durasi
+tunggu tetap bergantung pada jaringan, bitrate, dan letak metadata video.
 
 ### Pemulihan Live Photo di iOS 1.9.1
 
@@ -49,9 +57,9 @@ masih harus tersedia. Dokumen tunggal di atas batas unduh bot tetap tidak diduku
 
 Di **Pengaturan → Pemutaran video**, atur pemuatan awal (0–2 bagian), cache
 sementara (80–250 MB), dan penyimpanan posisi putar lokal. Cache dilepas saat
-meninggalkan video. Pemutar meminta data sesuai posisi putar, tetapi tiap bagian
-Telegram diambil dari awal. Metadata di akhir video atau lompatan waktu bisa
-memicu unduhan beberapa bagian sekaligus. Tidak ada kompresi atau perubahan
+meninggalkan video. Pemutar meminta data sesuai posisi putar, termasuk
+permintaan rentang byte untuk metadata di akhir atau lompatan waktu. Jika
+server mengabaikan rentang, bagian Telegram dibaca dari awal. Tidak ada kompresi atau perubahan
 unggahan asli. Streaming memeriksa ukuran bagian. Pilih **Unduh dan putar**
 untuk menyimpan salinan dan memeriksa SHA-256 lengkap jika tersedia.
 

@@ -1,6 +1,14 @@
 import Foundation
 
 enum TransferMetrics {
+    static let startupSeconds = 0.75
+    static let cruisingSeconds = 5.0
+
+    static func canStart(waiting: Bool, ready: Bool, ahead: Double, remaining: Double) -> Bool {
+        waiting && ready && remaining.isFinite && remaining > 0 && ahead.isFinite &&
+            ahead >= min(startupSeconds, remaining)
+    }
+
     // Only playable ranges touching the current position count after a seek.
     static func buffered(at time: Double, duration: Double, ranges: [(Double, Double)]) -> Double {
         guard time.isFinite, time >= 0, duration.isFinite, duration > time else { return 0 }

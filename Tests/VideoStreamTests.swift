@@ -34,6 +34,21 @@ struct VideoStreamTests {
         precondition((try? VideoLayout(parts: [(0,1),(0,2)], total: 3)) == nil)
         precondition((try? VideoLayout(parts: [(0,2)], total: 3)) == nil)
         precondition((try? VideoLayout(parts: [(0,0)], total: 0)) == nil)
+        precondition(layout.prefetchCount(playing: false, limit: 2, index: 0, received: 19) == 0)
+        precondition(layout.prefetchCount(playing: true, limit: 2, index: 0, received: 5) == 0)
+        precondition(layout.prefetchCount(playing: true, limit: 2, index: 0, received: 12) == 1)
+        precondition(layout.prefetchCount(playing: true, limit: 2, index: 0, received: 18) == 2)
+        precondition(layout.prefetchCount(playing: true, limit: 0, index: 0, received: 19) == 0)
+        precondition(layout.prefetchCount(playing: true, limit: 2, index: 2, received: 5) == 0)
+        func response(_ code: Int, _ length: Int, _ range: String = "") -> HTTPURLResponse {
+            HTTPURLResponse(url: URL(string: "https://test.invalid/0")!, statusCode: code,
+                httpVersion: "HTTP/1.1", headerFields: ["Content-Length": String(length), "Content-Range": range])!
+        }
+        precondition(layout.responseStart(index: 0, requested: 11, response: response(200, 19)) == 0)
+        precondition(layout.responseStart(index: 0, requested: 11, response: response(206, 8, "bytes 11-18/19")) == 11)
+        precondition(layout.responseStart(index: 0, requested: 11, response: response(206, 8, "bytes 10-17/19")) == nil)
+        precondition(layout.responseStart(index: 0, requested: 11, response: response(206, 8)) == nil)
+        precondition(layout.responseStart(index: 0, requested: 11, response: response(200, 8)) == nil)
         let mock = URLSessionConfiguration.ephemeral
         mock.protocolClasses = [Fixture.self]
         let split = try VideoLayout(parts: Fixture.parts.enumerated().map { ($0.offset, Int64($0.element.count)) },

@@ -2,6 +2,35 @@ import XCTest
 
 final class NavigationUITests: XCTestCase {
     @MainActor
+    func testStreamingBufferVisibility() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-NavigationFixture", "-AppleLanguages", "(id)", "-AppleLocale", "id_ID"]
+        app.launchEnvironment["TEST_STREAM"] = MotionFixture.movie.base64EncodedString()
+        app.launch()
+        let cell = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Streaming.mp4")).firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 15))
+        cell.tap()
+        let play = app.buttons["Putar streaming"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 8))
+        play.tap()
+        let toggle = app.buttons["stream.buffer.toggle"].firstMatch
+        let panel = app.descendants(matching: .any)["stream.buffer.status"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        XCTAssertTrue(panel.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["0:02"].firstMatch.waitForExistence(timeout: 15))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Buffer video"
+        shot.lifetime = .keepAlways
+        add(shot)
+        toggle.tap()
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(toggle.exists)
+        toggle.tap()
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testSharedTabsAndSelection() {
         continueAfterFailure = false
         let app = XCUIApplication()

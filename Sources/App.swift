@@ -207,6 +207,25 @@ struct RootView: View {
 }
 
 #if DEBUG && targetEnvironment(simulator)
+final class StreamFixture: URLProtocol {
+    static let movie = ProcessInfo.processInfo.environment["TEST_STREAM"].flatMap { Data(base64Encoded: $0) }
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "test.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, let clip = Self.movie else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let bytes = url.lastPathComponent == "0" ? clip.prefix(1100) : clip.dropFirst(1100)
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                      headerFields: ["Content-Length": String(bytes.count)])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(bytes))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 private extension Store {
     func loadNavigationFixture() {
         guard !isConnected, items.isEmpty, token == nil else { return }
@@ -219,6 +238,14 @@ private extension Store {
                 UIColor.white.withAlphaComponent(0.36).setFill()
                 context.cgContext.fillEllipse(in: CGRect(x: 30, y: 15, width: 80, height: 80))
             }
+        }
+        if let clip = StreamFixture.movie {
+            var video = VaultItem(fileName: "Streaming.mp4", kind: .video, status: .done, createdAt: Date())
+            video.fileSize = Int64(clip.count)
+            ThumbnailImageCache.store(posters[0], for: video.id)
+            items = [video]
+            isConnected = true
+            return
         }
         if let encoded = ProcessInfo.processInfo.environment["TEST_MOTION"],
            let clip = Data(base64Encoded: encoded), let still = posters[0].jpegData(compressionQuality: 0.9) {
