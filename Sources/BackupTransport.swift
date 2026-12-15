@@ -73,6 +73,10 @@ final class BackupTransport: NSObject, @preconcurrency URLSessionDataDelegate {
         }
         finishedWhileConnecting.removeAll()
         ready = true
+        if Store.shared.uploadPaused { cancelRestored() }
+        for id in Set(restored.values) where Store.shared.item(id: id)?.status == .paused {
+            cancelRestored(id)
+        }
         Store.shared.unlockUploads()
     }
 

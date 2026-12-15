@@ -2,6 +2,27 @@
 
 [Panduan cadangan indeks terenkripsi iOS, pemulihan dan build IPA](IOS_BACKUP.md)
 
+### Cadangan latar belakang dan streaming iOS 1.10.0
+
+Aktifkan **Pengaturan → Upload otomatis** untuk memindai galeri. Unggahan
+media manual dan otomatis memakai sesi latar belakang iOS. Bagian yang sudah
+diserahkan ke sistem dapat terus dikirim saat aplikasi ditangguhkan. CloudVault
+mencatat konfirmasi Telegram dan memeriksa bagian yang sudah diterima saat
+dibuka kembali. Pemindaian dan persiapan bagian baru mengikuti waktu yang
+diberikan iOS dan akses ke berkas terlindungi. Setelah menutup paksa aplikasi,
+buka kembali untuk melanjutkan.
+
+**Live Activity cadangan** dapat dimatikan di Pengaturan. Buka aplikasi saat
+antrean berjalan untuk memulai tampilan di Layar Terkunci dan Dynamic Island
+pada perangkat yang mendukung. Progres dihitung per item, termasuk bagian yang
+sedang diproses. Angka terakhir bisa tertunda selama aplikasi ditangguhkan.
+Nama file dan gambar tidak ditampilkan. Saat menandatangani IPA, pertahankan
+dan tanda tangani kedua ekstensi, CloudVaultShare dan BackupWidget.
+
+Pemutar menampilkan detik yang siap diputar dari posisi saat ini, target hingga
+8 detik, kecepatan transfer, ukuran cache dan jumlah bagian lengkap di cache.
+Bagian yang terpisah dari posisi putar tidak menambah durasi siap putar.
+
 ### Pemulihan Live Photo di iOS 1.9.1
 
 Buka foto yang sudah dicadangkan. CloudVault memakai cache lokal yang diperiksa atau

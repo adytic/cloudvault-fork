@@ -233,13 +233,27 @@ private extension Store {
                 deviceMake: "Apple", deviceModel: "iPhone 15", lensModel: "Kamera belakang",
                 focalLengthMM: 5.96, focalLength35MM: 52, aperture: 1.6, iso: 80,
                 shutterSeconds: 1.0 / 14, exposureBiasEV: 0, flashFired: true, captureDate: Date())
-            photo.telegramFileId = "still"
+            photo.status = .waiting
             photo.fileSize = Int64(still.count + clip.count)
             photo.sha256 = hash(still)
             photo.livePhoto = LivePhotoComponent(fileName: "Pemulihan.mp4", fileSize: Int64(clip.count),
-                                                sha256: hash(clip), telegramFileId: "motion")
+                                                sha256: hash(clip))
             ThumbnailImageCache.store(posters[0], for: photo.id)
             items = [photo]
+            // Simulate an out-of-order response after relaunch and a duplicate
+            // completion. Only the final missing component may finish this item.
+            func receipt(_ paired: Bool, _ bytes: Data, _ id: String) -> UploadReceipt {
+                let ticket = UploadTicket(item: photo.id, channel: channelId, index: 0,
+                    paired: paired, size: Int64(bytes.count), bot: paired ? "b" : "a",
+                    username: nil, fingerprint: hash(bytes), body: "", wifiOnly: true)
+                return UploadReceipt(ticket: ticket, message: paired ? 2 : 1, file: id, thumbnail: nil)
+            }
+            let motion = receipt(true, clip, "motion")
+            applyReceipt(motion)
+            applyReceipt(motion)
+            precondition(items[0].status == .waiting && items[0].livePhoto?.parts?.count == 1)
+            applyReceipt(receipt(false, still, "still"))
+            precondition(items[0].status == .done && items[0].livePhoto?.botId == "b" && items[0].botId == "a")
             isConnected = true
             return
         }

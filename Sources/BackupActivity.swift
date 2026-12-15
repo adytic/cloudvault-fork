@@ -69,7 +69,9 @@ final class BackupActivity {
             if let activity = current {
                 current = nil
                 let final = total > 0 ? content : activity.content
-                Task { await activity.end(final, dismissalPolicy: .immediate) }
+                let policy: ActivityUIDismissalPolicy = allowed && total > 0 && done == total
+                    ? .after(Date().addingTimeInterval(10)) : .immediate
+                Task { await activity.end(final, dismissalPolicy: policy) }
             }
             last = nil
             attempted = false
@@ -84,6 +86,7 @@ final class BackupActivity {
         } else if !dismissed && !attempted && UIApplication.shared.applicationState == .active {
             attempted = true
             do {
+                store.activityNotice = nil
                 current = try Activity.request(attributes: BackupAttributes(started: Date()), content: content, pushType: nil)
                 last = state
                 lastUpdate = Date()

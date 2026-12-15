@@ -858,7 +858,8 @@ final class Store: ObservableObject {
     // MARK: Scan galeri
 
     func scanPhotoLibrary() async {
-        guard autoEnabled, isConnected, !isScanning else { return }
+        guard autoEnabled, isConnected, !isScanning, !indexLoadFailed,
+              UIApplication.shared.isProtectedDataAvailable else { return }
         refreshPhotoAuth()
         guard photoAuth == .authorized || photoAuth == .limited else { return }
         isScanning = true
@@ -884,8 +885,8 @@ final class Store: ObservableObject {
         known.formUnion(defaults.stringArray(forKey: exclusionsKey) ?? [])
         known.formUnion(sessionExcludedLocalIds)
         var newItems: [VaultItem] = []
-        fetch.enumerateObjects { asset, _, _ in
-            if Task.isCancelled { return }
+        fetch.enumerateObjects { asset, _, stop in
+            if Task.isCancelled { stop.pointee = true; return }
             if known.contains(asset.localIdentifier) { return }
             let resources = PHAssetResource.assetResources(for: asset)
             let primary = resources.first { $0.type == .photo || $0.type == .video } ?? resources.first
@@ -944,13 +945,14 @@ final class Store: ObservableObject {
         applyReceipt(receipt, at: url)
     }
 
-    private func applyReceipt(_ receipt: UploadReceipt, at url: URL) {
+    func applyReceipt(_ receipt: UploadReceipt, at url: URL? = nil) {
         guard !indexLoadFailed else { return }
         let ticket = receipt.ticket
+        if !UIApplication.shared.isProtectedDataAvailable && item(id: ticket.item) == nil { return }
         guard ticket.channel == channelId, let i = items.firstIndex(where: { $0.id == ticket.item }),
               ticket.fingerprint == (ticket.paired ? items[i].livePhoto?.sha256 : items[i].sha256),
               !ticket.paired || items[i].livePhoto != nil else {
-            try? FileManager.default.removeItem(at: url)
+            if let url { try? FileManager.default.removeItem(at: url) }
             return
         }
         var stored = items[i]
@@ -991,7 +993,7 @@ final class Store: ObservableObject {
         }
         items[i] = stored
         if UIApplication.shared.isProtectedDataAvailable, saveIndex() {
-            try? FileManager.default.removeItem(at: url)
+            if let url { try? FileManager.default.removeItem(at: url) }
         }
     }
 
@@ -1036,7 +1038,10 @@ final class Store: ObservableObject {
     private func scheduleNext() {
         defer {
             BackupActivity.shared.watch(self)
-            if !isProcessing && !isScanning { BackgroundScheduler.finishGrace() }
+            if !isProcessing && !isScanning {
+                BackupActivity.shared.refresh(self)
+                BackgroundScheduler.finishGrace()
+            }
         }
         guard BackupTransport.shared.ready, !indexLoadFailed, UIApplication.shared.isProtectedDataAvailable else { return }
         guard isConnected, !uploadPaused, !isClearingQueue else {
@@ -1245,6 +1250,9 @@ final class Store: ObservableObject {
                             totalPartsAll: Int? = nil,
                             displayOffset: Int = 0) async throws {
         if Task.isCancelled { throw CancellationError() }
+        // Only previously prepared transfers may continue while the source
+        // is protected. Leave the next slice queued until the device unlocks.
+        guard UIApplication.shared.isProtectedDataAvailable else { return }
         let docName = documentName ?? item.fileName
         let progressSize = totalSize ?? size
         let progressParts = totalPartsAll ?? totalParts
@@ -1727,7 +1735,7 @@ final class Store: ObservableObject {
                     }
                 }
                 while try await group.next() != nil {
-                    if nextPosition < jobs.count {
+                    if UIApplication.shared.isProtectedDataAvailable && nextPosition < jobs.count {
                         let job = jobs[nextPosition]
                         nextPosition += 1
                         group.addTask {
@@ -1759,6 +1767,10 @@ final class Store: ObservableObject {
                 ?? item.livePhoto.map {
                     max(1, Int(($0.fileSize + chunkBytes - 1) / chunkBytes))
                 } ?? 0
+            if !UIApplication.shared.isProtectedDataAvailable,
+               finalParts.count < stillParts || finalPairedParts.count < expectedPaired {
+                throw CancellationError()
+            }
             if item.isLivePhoto {
                 try validatePhotoParts(finalParts, size: stillSize, label: "Foto utama")
                 try validatePhotoParts(finalPairedParts, size: pairedSize, label: "Video pasangan")
@@ -1798,7 +1810,7 @@ final class Store: ObservableObject {
             if let pairedTempURL {
                 try? FileManager.default.removeItem(at: pairedTempURL)
             }
-            let wasCancelled = Task.isCancelled || error is CancellationError
+            let wasCancelled = !UIApplication.shared.isProtectedDataAvailable || Task.isCancelled || error is CancellationError
                 || (error as? URLError)?.code == .cancelled
             if cancelRequestedIds.contains(item.id) {
                 cancelRequestedIds.remove(item.id)
@@ -3384,6 +3396,10 @@ enum BackgroundScheduler {
                 task.setTaskCompleted(success: false)
                 return
             }
+            while !BackupTransport.shared.ready && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            guard !Task.isCancelled else { task.setTaskCompleted(success: false); return }
             store.unlockUploads()
             store.importShareInbox()
             if !Task.isCancelled && store.autoEnabled && store.isConnected {
@@ -3395,7 +3411,7 @@ enum BackgroundScheduler {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
             }
-            task.setTaskCompleted(success: !Task.isCancelled)
+            task.setTaskCompleted(success: !Task.isCancelled && UIApplication.shared.isProtectedDataAvailable)
         }
         task.expirationHandler = { work.cancel() }
     }
