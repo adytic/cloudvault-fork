@@ -1,6 +1,7 @@
 import SwiftUI
 import LocalAuthentication
 import CryptoKit
+import UniformTypeIdentifiers
 
 @main
 struct CloudVaultForkApp: App {
@@ -229,6 +230,27 @@ final class StreamFixture: URLProtocol {
 private extension Store {
     func loadNavigationFixture() {
         guard !isConnected, items.isEmpty, token == nil else { return }
+        if ProcessInfo.processInfo.arguments.contains("-RecoveryFixture") {
+            let picker = DocumentPicker.makePicker(backupOnly: true)
+            precondition(!picker.allowsMultipleSelection)
+            let types = DocumentPicker.openingTypes(backupOnly: true)
+            for ext in ["json", "cvbackup"] {
+                let type = UTType(filenameExtension: ext)!
+                precondition(types.contains(where: { type.conforms(to: $0) }))
+            }
+            let example = VaultItem(fileName: "Contoh.jpg", kind: .photo, status: .done, createdAt: Date())
+            let original = Store.IndexExport(items: [example], folders: [])
+            let json = try! JSONEncoder().encode(original)
+            let imported = try! Store.IndexExport.parse(json)
+            precondition(imported.items == original.items)
+            let key = IndexCipher.generate()
+            let archive = BackupArchive(version: 1, channel: -100, bot: 1, payload: imported)
+            let bytes = try! IndexCipher.seal(JSONEncoder().encode(archive), using: key)
+            let checked = try! BackupArchive.decode(bytes, secret: key)
+            precondition(checked.payload.items == original.items)
+            isConnected = true
+            return
+        }
         let colors: [UIColor] = [.systemIndigo, .systemOrange, .systemTeal, .systemGray, .systemYellow, .black]
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 96))
         let posters = colors.map { color in

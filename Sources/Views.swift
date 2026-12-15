@@ -31,6 +31,10 @@ struct SetupView: View {
                     .padding(.vertical, 4)
                 }
 
+                Section("Punya cadangan?") {
+                    Text("Hubungkan bot utama dan channel lama. Setelah terhubung, buka Pengaturan → Pulihkan indeks untuk memilih JSON atau .cvbackup. Jangan buat kunci baru.")
+                        .font(.subheadline)
+                }
                 Section("Cara menyiapkan") {
                     stepRow(1, "Buka @BotFather di Telegram, kirim /newbot, lalu ikuti panduannya sampai dapat token bot.")
                     stepRow(2, "Buat channel privat baru di Telegram untuk menyimpan cadanganmu.")
@@ -629,8 +633,6 @@ struct SettingsView: View {
     @State private var showDisconnectConfirm = false
     @State private var cacheText = ""
     @State private var exportURL: URL?
-    @State private var showImportPicker = false
-    @State private var pendingImport: Store.IndexExport?
     @State private var newBotToken = ""
     @State private var isAddingBot = false
     @State private var botError: String?
@@ -638,6 +640,16 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
+            Section {
+                NavigationLink {
+                    IndexRecoveryView()
+                } label: {
+                    Label("Pulihkan indeks", systemImage: "square.and.arrow.down")
+                }
+                .accessibilityIdentifier("backup.restore")
+            } footer: {
+                Text("Pilih ekspor JSON atau cadangan .cvbackup dari File.")
+            }
             storageSection
 
             Section("Koneksi Telegram") {
@@ -714,11 +726,6 @@ struct SettingsView: View {
                     }
                 } label: {
                     Label("Ekspor indeks cadangan", systemImage: "square.and.arrow.up")
-                }
-                Button {
-                    showImportPicker = true
-                } label: {
-                    Label("Impor indeks cadangan", systemImage: "square.and.arrow.down")
                 }
                 Text("Bot API tidak bisa membangun ulang daftar file dari riwayat channel, jadi ekspor indeks ini penting sebelum ganti perangkat. File ekspor tidak berisi token bot, tetapi berisi ID pesan dan file Telegram, simpan di tempat aman.")
                     .font(.footnote)
@@ -839,43 +846,6 @@ struct SettingsView: View {
         )) {
             if let exportURL {
                 ActivityView(items: [exportURL])
-            }
-        }
-        .fileImporter(isPresented: $showImportPicker,
-                      allowedContentTypes: [.json],
-                      allowsMultipleSelection: false) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                do {
-                    pendingImport = try store.parseIndexImport(at: url)
-                } catch {
-                    store.statusMessage = safeErrorText(error)
-                }
-            case .failure(let error):
-                store.statusMessage = "Gagal membuka file indeks: \(safeErrorText(error))"
-            }
-        }
-        .confirmationDialog("Impor indeks cadangan?",
-                            isPresented: Binding(
-                                get: { pendingImport != nil },
-                                set: { if !$0 { pendingImport = nil } }
-                            ),
-                            titleVisibility: .visible) {
-            Button("Gabung dengan indeks sekarang") {
-                if let pendingImport { store.applyIndexImport(pendingImport, merge: true) }
-                pendingImport = nil
-                refreshCache()
-            }
-            Button("Ganti indeks sekarang", role: .destructive) {
-                if let pendingImport { store.applyIndexImport(pendingImport, merge: false) }
-                pendingImport = nil
-                refreshCache()
-            }
-            Button("Batal", role: .cancel) { pendingImport = nil }
-        } message: {
-            if let pendingImport {
-                Text("File berisi \(pendingImport.items.count) item dan \(pendingImport.folders.count) folder. Gabung menambahkan yang belum ada. Ganti menimpa indeks sekarang, file di channel Telegram tidak ikut terhapus.")
             }
         }
         .confirmationDialog("Hapus bot ini?",

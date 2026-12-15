@@ -547,6 +547,21 @@ final class Store: ObservableObject {
         var channelTitle: String?
         var items: [VaultItem]
         var folders: [VaultFolder]
+
+        static func parse(_ data: Data) throws -> Self {
+            let decoded: Self
+            do { decoded = try JSONDecoder().decode(Self.self, from: data) }
+            catch {
+                throw VaultError.message("JSON tidak sesuai dengan ekspor indeks CloudVault Fork. Pilih berkas hasil Ekspor indeks cadangan.")
+            }
+            guard decoded.version == 1,
+                  Set(decoded.items.map(\.id)).count == decoded.items.count,
+                  Set(decoded.folders.map(\.id)).count == decoded.folders.count,
+                  decoded.items.allSatisfy({ !$0.fileName.isEmpty && $0.fileSize >= 0 }) else {
+                throw VaultError.message("Versi indeks belum didukung atau data item tidak valid.")
+            }
+            return decoded
+        }
     }
 
     func snapshotForBackup() throws -> IndexExport {
@@ -563,27 +578,6 @@ final class Store: ObservableObject {
         return IndexExport(channelTitle: channelTitle, items: ready, folders: folders)
     }
 
-    func restoreEmptyIndex(_ payload: IndexExport) throws {
-        guard items.isEmpty, folders.isEmpty, !indexLoadFailed, !foldersLoadFailed,
-              activeItemTasks.isEmpty, downloadTasks.isEmpty, !isProcessing else {
-            throw VaultError.message("Pemulihan memerlukan indeks kosong dan transfer berhenti.")
-        }
-        let encoder = JSONEncoder()
-        let itemData = try encoder.encode(payload.items)
-        let folderData = try encoder.encode(payload.folders)
-        let options: Data.WritingOptions = [.atomic, .completeFileProtection]
-        try folderData.write(to: LocalFiles.foldersURL, options: options)
-        do {
-            try itemData.write(to: LocalFiles.indexURL, options: options)
-        } catch {
-            try? Data("[]".utf8).write(to: LocalFiles.foldersURL, options: options)
-            throw error
-        }
-        folders = payload.folders
-        items = payload.items
-        writeFolderSnapshot()
-    }
-
     func exportIndexURL() throws -> URL {
         // Ekspor sengaja tanpa token bot dan tanpa channel ID.
         let payload = IndexExport(channelTitle: channelTitle.isEmpty ? nil : channelTitle,
@@ -598,62 +592,61 @@ final class Store: ObservableObject {
         return url
     }
 
-    func parseIndexImport(at url: URL) throws -> IndexExport {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        let data = try Data(contentsOf: url)
-        let decoded: IndexExport
-        do {
-            decoded = try JSONDecoder().decode(IndexExport.self, from: data)
-        } catch {
-            throw VaultError.message("File itu bukan ekspor indeks CloudVault Fork yang valid.")
+    func applyIndexImport(_ payload: IndexExport, merge: Bool) throws -> String {
+        guard !indexLoadFailed, !foldersLoadFailed, UIApplication.shared.isProtectedDataAvailable else {
+            throw VaultError.message("Indeks lokal belum terbaca. Buka kunci perangkat dan coba lagi.")
         }
-        guard decoded.version >= 1,
-              decoded.items.allSatisfy({ !$0.fileName.isEmpty }) else {
-            throw VaultError.message("Isi file indeks tidak valid.")
+        guard activeItemTasks.isEmpty, downloadTasks.isEmpty, !BackupTransport.shared.hasRestored,
+              !isProcessing, !isScanning, !indexBackup.busy, !isClearingQueue, deletingItemIds.isEmpty else {
+            throw VaultError.message("Jeda unggahan atau tunggu hingga transfer dan pemindaian selesai, lalu ketuk lagi.")
         }
-        return decoded
-    }
+        guard !payload.items.isEmpty || !payload.folders.isEmpty else {
+            throw VaultError.message("Cadangan kosong. Pilih versi lain.")
+        }
 
-    func applyIndexImport(_ payload: IndexExport, merge: Bool) {
+        var next = merge ? items : []
+        var nextFolders = merge ? folders : []
+        let before = next.count, beforeFolders = nextFolders.count
+        let knownIds = Set(next.map(\.id))
+        let knownHashes = Set(next.compactMap { $0.sha256 })
+        let knownFiles = Set(next.compactMap { $0.telegramFileId })
+        let knownFolders = Set(nextFolders.map(\.id))
+        nextFolders += payload.folders.filter { !knownFolders.contains($0.id) }
+        let validFolders = Set(nextFolders.map(\.id))
+        for var item in payload.items where !knownIds.contains(item.id) {
+            if let hash = item.sha256, knownHashes.contains(hash) { continue }
+            if let file = item.telegramFileId, knownFiles.contains(file) { continue }
+            if let folder = item.folderId, !validFolders.contains(folder) { item.folderId = nil }
+            // Paths in an exported index refer to another installation.
+            item.thumbnailName = nil
+            item.downloadedName = nil
+            item.livePhoto?.downloadedName = nil
+            if item.status == .uploading || item.status == .waiting { item.status = .paused }
+            if item.origin == nil { item.origin = item.effectiveOrigin }
+            next.append(item)
+        }
+        let added = next.count - before, addedFolders = nextFolders.count - beforeFolders
+        if added == 0 && addedFolders == 0 { return "Semua item dan folder sudah ada di indeks lokal." }
+
+        // Report success only after both protected files have been written.
+        let encoder = JSONEncoder()
+        let itemData = try encoder.encode(next)
+        let folderData = try encoder.encode(nextFolders)
+        let previousFolders = try encoder.encode(folders)
+        let options: Data.WritingOptions = [.atomic, .completeFileProtection]
+        try folderData.write(to: LocalFiles.foldersURL, options: options)
+        do {
+            try itemData.write(to: LocalFiles.indexURL, options: options)
+        } catch {
+            try previousFolders.write(to: LocalFiles.foldersURL, options: options)
+            throw error
+        }
         invalidatePosters()
-        if merge {
-            let knownIds = Set(items.map { $0.id })
-            let knownHashes = Set(items.compactMap { $0.sha256 })
-            let knownFileIds = Set(items.compactMap { $0.telegramFileId })
-            for item in payload.items where !knownIds.contains(item.id) {
-                if let hash = item.sha256, knownHashes.contains(hash) { continue }
-                if let fileId = item.telegramFileId, knownFileIds.contains(fileId) { continue }
-                items.append(item)
-            }
-            let knownFolderIds = Set(folders.map { $0.id })
-            for folder in payload.folders where !knownFolderIds.contains(folder.id) {
-                folders.append(folder)
-            }
-        } else {
-            items = payload.items
-            folders = payload.folders
-        }
-        // Folder yang dirujuk item tetapi tidak ada di daftar dianggap Beranda.
-        let validFolderIds = Set(folders.map { $0.id })
-        for index in items.indices {
-            if let folderId = items[index].folderId, !validFolderIds.contains(folderId) {
-                items[index].folderId = nil
-            }
-            if items[index].status == .uploading {
-                items[index].status = .waiting
-            }
-            if items[index].origin == nil {
-                items[index].origin = items[index].effectiveOrigin
-            }
-        }
-        indexLoadFailed = false
-        foldersLoadFailed = false
-        saveIndex()
-        saveFolders()
-        statusMessage = merge ? "Indeks digabung. Total \(items.count) item."
-                              : "Indeks diganti. Total \(items.count) item."
-        processQueue()
+        folders = nextFolders
+        items = next
+        writeFolderSnapshot()
+        indexBackup.changed(self)
+        return "\(added) item dan \(addedFolders) folder dipulihkan. Buka Galeri atau File untuk memeriksanya."
     }
 
     func update(_ item: VaultItem) {

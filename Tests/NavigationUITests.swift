@@ -2,6 +2,32 @@ import XCTest
 
 final class NavigationUITests: XCTestCase {
     @MainActor
+    func testRecoveryAfterReset() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-NavigationFixture", "-RecoveryFixture", "-AppleLanguages", "(id)", "-AppleLocale", "id_ID"]
+        app.launch()
+        let transfer = app.tabBars.buttons["Transfer"].firstMatch
+        XCTAssertTrue(transfer.waitForExistence(timeout: 25))
+        transfer.tap()
+        let settings = app.buttons["Pengaturan"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        let recovery = app.buttons["backup.restore"].firstMatch
+        XCTAssertTrue(recovery.waitForExistence(timeout: 10))
+        recovery.tap()
+        let pick = app.buttons["recovery.pick"].firstMatch
+        XCTAssertTrue(pick.waitForExistence(timeout: 10))
+        XCTAssertTrue(pick.isEnabled)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Pemulihan indeks"
+        shot.lifetime = .keepAlways
+        add(shot)
+        pick.tap()
+        XCTAssertTrue(pick.waitForNonExistence(timeout: 12) || !pick.isHittable)
+    }
+
+    @MainActor
     func testStreamingBufferVisibility() {
         continueAfterFailure = false
         let app = XCUIApplication()

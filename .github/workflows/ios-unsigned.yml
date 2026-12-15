@@ -2,7 +2,7 @@ name: iOS unsigned IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10, ios/optional-key-1.8.11, ios/streaming-1.9.0, ios/live-photo-1.9.1, ios/info-1.9.2, ios/background-1.10.0, ios/fast-stream-1.10.1, ios/thumbnails-1.11.0]
+    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10, ios/optional-key-1.8.11, ios/streaming-1.9.0, ios/live-photo-1.9.1, ios/info-1.9.2, ios/background-1.10.0, ios/fast-stream-1.10.1, ios/thumbnails-1.11.0, ios/import-1.11.1]
     tags: ['ios-v*']
     paths:
       - 'Sources/**'
@@ -28,6 +28,12 @@ jobs:
         run: |
           swiftc Sources/IndexCipher.swift Tests/IndexCipherTests.swift -o "$RUNNER_TEMP/check-index"
           "$RUNNER_TEMP/check-index"
+      - name: Verify recovery file type and content detection
+        run: |
+          test "$(plutil -extract UTExportedTypeDeclarations.0.UTTypeIdentifier raw Resources/Info.plist)" = com.adit.cloudvaultfork.cvbackup
+          test "$(plutil -extract UTExportedTypeDeclarations.0.UTTypeTagSpecification json -o - Resources/Info.plist | grep -c cvbackup)" -ge 1
+          swiftc Sources/IndexCipher.swift Sources/RecoveryFile.swift Tests/RecoveryFileTests.swift -o "$RUNNER_TEMP/check-recovery"
+          "$RUNNER_TEMP/check-recovery"
       - name: Check grid packing and trash lifetime
         run: |
           swiftc Sources/GalleryRules.swift Tests/GalleryRulesTests.swift -o "$RUNNER_TEMP/gallery-tests"
@@ -82,7 +88,7 @@ jobs:
           if-no-files-found: error
   navigation:
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:

@@ -39,16 +39,8 @@ struct BackupArchive: Codable {
         return message.messageId
     }
 
-    static func read(_ url: URL, secret: String) async throws -> Self {
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        guard try handle.seekToEnd() <= UInt64(limit) else {
-            throw VaultError.message("Berkas cadangan terlalu besar.")
-        }
-        try handle.seek(toOffset: 0)
-        let raw = try handle.read(upToCount: limit + 1) ?? Data()
+    static func decode(_ raw: Data, secret: String) throws -> Self {
+        guard raw.count <= limit else { throw VaultError.message("Cadangan melebihi 48 MB.") }
         let archive: Self
         do {
             let data = try IndexCipher.open(raw, using: secret)
@@ -258,45 +250,6 @@ final class IndexBackup: ObservableObject {
         }
     }
 
-    func restore(_ url: URL, mode: BackupKeyMode, key: String?, store: Store) async {
-        guard !busy, !enabled else { return }
-        guard let api = store.api else {
-            message = "Hubungkan bot utama terlebih dahulu."
-            return
-        }
-        let channel = store.channelId
-        busy = true
-        let current = session
-        defer { if current == session { busy = false } }
-        do {
-            message = "Memeriksa cadangan…"
-            let chat = try await api.getChat(chatId: channel)
-            let bot = try await api.getMe()
-            guard session == current else { return }
-            let secret = try mode.resolve(manual: key, token: api.token, channel: chat.id, bot: bot.id)
-            let archive: BackupArchive
-            do {
-                archive = try await BackupArchive.read(url, secret: secret)
-            } catch IndexCipher.Failure.invalidArchive {
-                guard session == current else { return }
-                message = mode == .automatic
-                    ? "Tidak dapat membuka cadangan. Periksa channel dan token bot utama. Untuk cadangan lama atau token yang sudah diganti, gunakan kunci terpisah yang disimpan."
-                    : "Kunci salah atau cadangan rusak."
-                return
-            }
-            guard session == current else { return }
-            guard store.token == api.token, store.channelId == channel else {
-                throw VaultError.message("Koneksi berubah. Pilih ulang berkas cadangan.")
-            }
-            guard chat.id == archive.channel, bot.id == archive.bot else {
-                throw VaultError.message("Hubungkan channel dan bot utama yang sama.")
-            }
-            try store.restoreEmptyIndex(archive.payload)
-            message = "Berhasil memulihkan \(archive.payload.items.count) item. Aktifkan kembali cadangan bila perlu."
-        } catch {
-            if session == current { message = safeErrorText(error) }
-        }
-    }
 }
 
 struct IndexBackupSection: View {
@@ -305,9 +258,7 @@ struct IndexBackupSection: View {
     @State private var separateKey = false
     @State private var secret = ""
     @State private var confirmed = false
-    @State private var pick = false
     @State private var stop = false
-    @State private var importError: String?
 
     private var mode: BackupKeyMode { separateKey ? .manual : .automatic }
     private var key: String? {
@@ -334,7 +285,7 @@ struct IndexBackupSection: View {
             Text("Hanya unggahan selesai dan folder. Menyimpan hingga 7 versi per aktivasi jika Telegram mengizinkan penghapusan. Mengikuti pengaturan Wi-Fi.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
-        .onDisappear { if !pick { secret = ""; confirmed = false } }
+        .onDisappear { secret = ""; confirmed = false }
     }
 
     @ViewBuilder private var enabledControls: some View {
@@ -364,7 +315,6 @@ struct IndexBackupSection: View {
             .onChange(of: separateKey) { _, _ in
                 secret = ""
                 confirmed = false
-                importError = nil
             }
         if separateKey {
             SecureField("Kunci pemulihan", text: $secret)
@@ -390,24 +340,7 @@ struct IndexBackupSection: View {
         }
         .accessibilityIdentifier("backup.enable")
         .disabled(!ready || (separateKey && !confirmed))
-        Button("Pulihkan dari berkas .cvbackup") { pick = true }
-            .accessibilityIdentifier("backup.restore")
-            .disabled(!ready || !store.items.isEmpty || !store.folders.isEmpty)
-            .fileImporter(isPresented: $pick, allowedContentTypes: [.data]) { result in
-                switch result {
-                case .success(let url):
-                    importError = nil
-                    let choice = mode
-                    let entered = key
-                    secret = ""
-                    confirmed = false
-                    Task { await backup.restore(url, mode: choice, key: entered, store: store) }
-                case .failure:
-                    importError = "Berkas tidak dapat dibuka."
-                }
-            }
-        if let importError { Text(importError).font(.footnote) }
-        Text("Pulihkan sebelum mengaktifkan cadangan, saat indeks dan folder kosong. Cari #CloudVaultIndex di Telegram dan simpan berkas ke File. Untuk versi 1.8.10 dan sebelumnya, aktifkan kunci terpisah.")
+        Text("Untuk cadangan lama, gunakan Pulihkan indeks di bagian atas Pengaturan.")
             .font(.footnote).foregroundStyle(.secondary)
     }
 }

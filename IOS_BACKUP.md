@@ -49,13 +49,15 @@ fitur atau memutus koneksi menghapus kunci lokal dan riwayat rotasi.
    tanggal dan simpan .cvbackup ke File. Unduh melalui aplikasi Telegram.
 2. Hubungkan bot utama dan channel yang sama. Tambahkan kembali bot tambahan
    pemilik potongan. Jangan aktifkan unggah otomatis dahulu.
-3. Saat indeks dan folder kosong dan pencadangan belum aktif, buka Pengaturan →
-   Cadangan indeks terenkripsi. Untuk cadangan otomatis dengan token yang sama,
-   biarkan **Gunakan kunci terpisah** mati. Untuk cadangan versi 1.8.10 atau
-   sebelumnya, cadangan manual, atau token yang sudah diganti, nyalakan opsi
-   dan tempel kunci asli yang disimpan. Tidak perlu membuat kunci baru.
-4. Ketuk **Pulihkan dari berkas .cvbackup** dan pilih berkas. CloudVault
-   memeriksa isi, ID channel dan ID bot utama sebelum menulis indeks.
+3. Buka **Pengaturan → Pulihkan indeks → Pilih berkas cadangan**. Pilih
+   ekspor JSON atau .cvbackup dari File. Jika penyedia berkas tidak memberi
+   akses, unduh berkas dan salin ke Di iPhone Saya terlebih dahulu.
+4. Periksa jumlah item, tanggal, dan folder. Untuk .cvbackup, CloudVault
+   memeriksa bot dan channel asli. Jika memakai kunci manual, versi 1.8.10
+   atau sebelumnya, atau token yang diganti, pilih **Gunakan kunci terpisah**
+   dan masukkan kunci lama. Ketuk **Periksa kembali**. Pilih **Pulihkan indeks**
+   atau **Gabungkan tanpa menimpa**. JSON juga menawarkan penggantian setelah
+   konfirmasi. Unggahan lama yang tertunda dijeda setelah impor.
 5. Periksa jumlah item dan coba unduh contoh foto, video, serta Live Photo.
    Setelah selesai, aktifkan kembali pencadangan bila diperlukan.
 
