@@ -245,10 +245,25 @@ private extension Store {
             precondition(imported.items == original.items)
             let oldToken = ProcessInfo.processInfo.arguments.contains("-ChangedRecoveryKey") ? "previous-test-token" : "test-only"
             let key = try! BackupKeyMode.automatic.resolve(manual: nil, token: oldToken, channel: -100, bot: 1)
-            let archive = BackupArchive(version: 1, channel: -100, bot: 1, payload: imported)
+            // Simulate a valid, authenticated archive whose original account differs.
+            let args = ProcessInfo.processInfo.arguments
+            let archivedBot: Int64 = args.contains("-DifferentOwner") ? 2 : 1
+            let archivedChannel: Int64 = args.contains("-DifferentChannel") ? -200 : -100
+            let archive = BackupArchive(version: 1, channel: archivedChannel, bot: archivedBot, payload: imported)
             let bytes = try! IndexCipher.seal(JSONEncoder().encode(archive), using: key)
             let checked = try! BackupArchive.decode(bytes, keys: [key])
             precondition(checked.payload.items == original.items)
+            var mixed = example
+            let legacy = VaultPart(index: 0, messageId: 10, telegramFileId: "x", size: 8, botId: "primary")
+            let other = VaultPart(index: 1, messageId: 11, telegramFileId: "y", size: 8, botId: "3")
+            mixed.parts = [legacy, other]
+            mixed.livePhoto = LivePhotoComponent(fileName: "motion.mov", parts: [other, legacy])
+            let multi = BackupArchive(version: 1, channel: -100, bot: 2,
+                                      payload: Store.IndexExport(items: [mixed], folders: []))
+            let restored = multi.boundPayload().items[0]
+            precondition(restored.botId == "2" && restored.parts?.compactMap { $0.botId } == ["2", "3"])
+            precondition(restored.livePhoto?.botId == "2" && restored.livePhoto?.parts?.compactMap { $0.botId } == ["3", "2"])
+            precondition(multi.payload.items[0] == mixed)
             let info = #"{"id":-100,"pinned_message":{"message_id":17,"document":{"file_id":"fixture","file_name":"CloudVault-100.cvbackup"}}}"#
             fixtureDocuments = ["chat": Data(info.utf8), "index": bytes]
             isConnected = true

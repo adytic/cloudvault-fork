@@ -9,8 +9,9 @@ struct IndexRecoveryView: View {
     @State private var secret = ""
     @State private var manual = false
     @State private var payload: Store.IndexExport?
-    @State private var verifiedChannel: String?
-    @State private var verifiedBot: String?
+    @State private var verified: RecoveryRoute?
+    @State private var pending: BackupArchive?
+    @State private var botToken = ""
     @State private var loading = false
     @State private var phase = ""
     @State private var fraction: Double?
@@ -58,7 +59,21 @@ struct IndexRecoveryView: View {
                 Text("CloudVault mengambil .cvbackup dari pesan sematan terbaru di channel terhubung (maksimal 20 MB). Untuk JSON atau cadangan lain, pilih berkas lokal.")
             }
 
-            if let encrypted, payload == nil, !loading {
+            if let pending, !loading {
+                Section("Bot pembuat cadangan") {
+                    Text("Kunci cocok dan channel sama. Bot pembuat cadangan belum terhubung.")
+                    Text(connection).font(.footnote).foregroundStyle(.secondary)
+                    LabeledContent("ID bot asal", value: String(pending.bot))
+                        .accessibilityIdentifier("recovery.originalBot")
+                    SecureField("Token bot asal", text: $botToken)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("recovery.ownerToken")
+                    Button("Tambahkan bot asal dan periksa") { link(pending) }
+                        .disabled(botToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Text("Masukkan token hanya di aplikasi. Bot harus menjadi admin channel ini. Setelah diverifikasi, bot disimpan sebagai bot tambahan dan ikut dalam rotasi unggahan. Bot utama tetap sama.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            } else if let encrypted, payload == nil, !loading {
                 Section("Buka cadangan terenkripsi") {
                     if !connection.isEmpty { Text(connection).font(.footnote).foregroundStyle(.secondary) }
                     Button("Coba kunci di iPhone ini", systemImage: "key.fill") {
@@ -82,13 +97,17 @@ struct IndexRecoveryView: View {
                 }
             }
 
-            if let payload {
+            if let payload, !loading {
                 Section("Pratinjau") {
+                    if let verified, verified.owner != verified.primary {
+                        Label("Bot asal \(String(verified.owner)) terverifikasi sebagai bot tambahan.", systemImage: "checkmark.shield")
+                            .font(.footnote)
+                    }
                     if let title = payload.channelTitle { LabeledContent("Channel", value: title) }
                     LabeledContent("Diekspor", value: payload.exportedAt.formatted())
                     LabeledContent("Item", value: "\(payload.items.count)")
                     LabeledContent("Folder", value: "\(payload.folders.count)")
-                    if verifiedChannel == nil {
+                    if verified == nil {
                         Text("JSON tidak terenkripsi. Gunakan ekspor milikmu dan periksa channel yang terhubung.")
                             .font(.footnote)
                     }
@@ -97,7 +116,7 @@ struct IndexRecoveryView: View {
                             commit(payload, merge: true)
                         }
                         .accessibilityIdentifier("recovery.commit")
-                        if !empty, verifiedChannel == nil {
+                        if !empty, verified == nil {
                             Button("Ganti indeks sekarang", role: .destructive) { replacing = true }
                                 .confirmationDialog("Timpa indeks lokal dan folder saat ini?",
                                                     isPresented: $replacing, titleVisibility: .visible) {
@@ -137,6 +156,7 @@ struct IndexRecoveryView: View {
         loading = false
         fraction = nil
         secret = ""
+        botToken = ""
     }
 
     private func open(_ url: URL?) {
@@ -147,8 +167,8 @@ struct IndexRecoveryView: View {
         result = nil
         payload = nil
         encrypted = nil
-        verifiedChannel = nil
-        verifiedBot = nil
+        verified = nil
+        pending = nil
         inspect(nil, url: url)
     }
 
@@ -213,8 +233,20 @@ struct IndexRecoveryView: View {
                     phase = "Memverifikasi pemilik iPhone…"
                     keys = try await IndexBackup.savedRecoveryKeys()
                 } else {
-                    keys = [try mode.resolve(manual: entered, token: account.token,
-                                             channel: account.chat.id, bot: account.bot)]
+                    var candidates = [try mode.resolve(manual: entered, token: account.token,
+                                                        channel: account.chat.id, bot: account.bot)]
+                    // A previously primary bot may now be an additional bot.
+                    if mode == .automatic {
+                        for bot in store.bots where !bot.isPrimary {
+                            guard let id = Int64(bot.id), id != account.bot,
+                                  let api = store.ownerAPI(forBotId: bot.id) else { continue }
+                            if let key = try? mode.resolve(manual: nil, token: api.token,
+                                                           channel: account.chat.id, bot: id) {
+                                candidates.append(key)
+                            }
+                        }
+                    }
+                    keys = candidates
                 }
                 try Task.checkCancellation()
                 phase = "Memeriksa cadangan…"
@@ -222,14 +254,19 @@ struct IndexRecoveryView: View {
                     try BackupArchive.decode(bytes, keys: keys)
                 }.value
                 try Task.checkCancellation()
-                guard account.chat.id == archive.channel, account.bot == archive.bot,
-                      store.channelId == channel, account.matches(store) else {
-                    throw VaultError.message("Hubungkan bot utama dan channel yang sama dengan cadangan.")
+                guard store.channelId == channel, account.matches(store) else {
+                    throw VaultError.message("Koneksi berubah selama pemeriksaan. Buka kembali cadangan.")
                 }
-                verifiedChannel = channel
-                verifiedBot = String(account.bot)
-                payload = archive.payload
-                encrypted = nil
+                guard account.chat.id == archive.channel else {
+                    encrypted = nil
+                    throw VaultError.message("Kunci cocok, tetapi channel berbeda. Cadangan memakai channel \(archive.channel) dan bot \(archive.bot). Channel aktif \(account.chat.id) dengan bot \(account.bot). Impor dihentikan agar indeks tidak tercampur.")
+                }
+                if archive.bot != account.bot && store.ownerAPI(forBotId: String(archive.bot)) == nil {
+                    pending = archive
+                    encrypted = nil
+                    return
+                }
+                try await preview(archive, account: account, channel: channel)
             } catch {
                 guard operation == request, !Task.isCancelled else { return }
                 switch error {
@@ -253,17 +290,106 @@ struct IndexRecoveryView: View {
         }
     }
 
-    private func commit(_ value: Store.IndexExport, merge: Bool) {
-        do {
-            if let verifiedChannel {
-                guard store.channelId == verifiedChannel, store.primaryBot?.id == verifiedBot else {
-                    throw VaultError.message("Koneksi berubah. Pilih ulang berkas.")
+    private func link(_ archive: BackupArchive) {
+        let token = botToken
+        botToken = ""
+        let channel = store.channelId
+        let request = UUID()
+        operation = request
+        loading = true
+        error = nil
+        phase = "Memeriksa bot asal…"
+        work = Task { @MainActor in
+            defer { if operation == request { loading = false; work = nil } }
+            do {
+                let account = try await RecoveryAccount.connect(store)
+                try Task.checkCancellation()
+                guard account.chat.id == archive.channel, channel == store.channelId,
+                      account.matches(store) else { throw RecoveryRoute.changed }
+                if store.ownerAPI(forBotId: String(archive.bot)) == nil {
+                    try await store.addBot(token: token, expectedBot: archive.bot,
+                                           expectedChannel: archive.channel)
                 }
+                try await preview(archive, account: account, channel: channel)
+            } catch {
+                guard operation == request, !Task.isCancelled else { return }
+                self.error = safeErrorText(error)
             }
-            result = try store.applyIndexImport(value, merge: merge)
-            payload = nil
-            error = nil
-        } catch { self.error = safeErrorText(error) }
+        }
+    }
+
+    @MainActor private func preview(_ archive: BackupArchive, account: RecoveryAccount,
+                                    channel: String) async throws {
+        let route = RecoveryRoute(channel: archive.channel, owner: archive.bot,
+                                  primary: account.bot, setting: channel)
+        try await route.validate(account, store: store)
+        let value = try await Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            return archive.boundPayload()
+        }.value
+        try Task.checkCancellation()
+        guard account.matches(store), channel == store.channelId else { throw RecoveryRoute.changed }
+        verified = route
+        payload = value
+        pending = nil
+        encrypted = nil
+    }
+
+    private func commit(_ value: Store.IndexExport, merge: Bool) {
+        let route = verified
+        let request = UUID()
+        operation = request
+        loading = true
+        error = nil
+        phase = "Memeriksa koneksi dan memulihkan indeks…"
+        work = Task { @MainActor in
+            defer { if operation == request { loading = false; work = nil } }
+            do {
+                if let route {
+                    let account = try await RecoveryAccount.connect(store)
+                    try await route.validate(account, store: store)
+                }
+                try Task.checkCancellation()
+                guard operation == request else { return }
+                result = try store.applyIndexImport(value, merge: merge)
+                payload = nil
+                verified = nil
+            } catch {
+                guard operation == request, !Task.isCancelled else { return }
+                self.error = safeErrorText(error)
+            }
+        }
+    }
+}
+
+// Re-resolve Telegram's numeric IDs, including @username aliases, before writing.
+// An additional bot must prove its own identity and access to the same channel.
+private struct RecoveryRoute {
+    let channel: Int64
+    let owner: Int64
+    let primary: Int64
+    let setting: String
+
+    static var changed: VaultError { .message("Koneksi berubah. Buka kembali cadangan.") }
+
+    @MainActor func validate(_ account: RecoveryAccount, store: Store) async throws {
+        try Task.checkCancellation()
+        guard account.chat.id == channel, account.bot == primary, setting == store.channelId,
+              account.matches(store) else { throw Self.changed }
+        if owner != primary {
+            let ownerID = String(owner)
+            guard let api = store.ownerAPI(forBotId: ownerID) else {
+                throw VaultError.message("Tambahkan kembali bot \(ownerID) melalui Pengaturan → Bot Telegram.")
+            }
+            let identity = try await api.getMe()
+            guard identity.id == owner else {
+                throw VaultError.message("Token bot tambahan tidak sesuai dengan bot asal \(ownerID).")
+            }
+            let chat = try await api.getChat(chatId: String(channel))
+            try Task.checkCancellation()
+            guard chat.id == channel, store.ownerAPI(forBotId: ownerID)?.token == api.token,
+                  setting == store.channelId, account.matches(store) else { throw Self.changed }
+        }
     }
 }
 
@@ -299,6 +425,7 @@ private struct RecoveryAccount {
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-RecoveryFixture"), token == "test-only" { return true }
         #endif
-        return store.token == token
+        return store.isConnected && store.token == token
+            && (store.primaryBot?.id == String(bot) || store.primaryBot?.id == "primary")
     }
 }

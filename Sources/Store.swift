@@ -164,7 +164,8 @@ final class Store: ObservableObject {
         }.count
     }
 
-    func addBot(token rawToken: String) async throws {
+    func addBot(token rawToken: String, expectedBot: Int64? = nil,
+                expectedChannel: Int64? = nil) async throws {
         let cleanToken = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanToken.isEmpty else {
             throw VaultError.message("Token bot masih kosong.")
@@ -172,26 +173,45 @@ final class Store: ObservableObject {
         guard isConnected, !channelId.isEmpty else {
             throw VaultError.message("Hubungkan bot utama dan channel dulu.")
         }
+        let originalChannel = channelId
+        let originalBot = primaryBot?.id
         let candidate = TelegramAPI(token: cleanToken)
         let me = try await candidate.getMe()
+        if let expectedBot, me.id != expectedBot {
+            throw VaultError.message("Token ini milik bot lain. Masukkan token bot \(expectedBot).")
+        }
         let username = me.username.map { "@\($0)" } ?? (me.firstName ?? "Bot")
         let botId = String(me.id)
         guard !bots.contains(where: { $0.id == botId || $0.username == username }) else {
             throw VaultError.message("Bot \(username) sudah terdaftar.")
         }
-        _ = try await candidate.getChat(chatId: channelId)
+        let chat = try await candidate.getChat(chatId: originalChannel)
+        if let expectedChannel, chat.id != expectedChannel {
+            throw VaultError.message("Channel aktif tidak sesuai dengan cadangan.")
+        }
         let status = try await candidate.getChatMemberStatus(
-            chatId: channelId, userId: me.id)
+            chatId: String(chat.id), userId: me.id)
         guard status == "administrator" || status == "creator" else {
             throw VaultError.message(
                 "Bot \(username) belum jadi admin channel \(channelTitle). Jadikan bot itu admin channel dulu, lalu coba lagi.")
         }
-        KeychainStore.saveToken(
-            cleanToken,
-            accountName: KeychainStore.accountName(forBotId: botId, isPrimary: false))
+        try Task.checkCancellation()
+        guard isConnected, channelId == originalChannel, primaryBot?.id == originalBot,
+              !bots.contains(where: { $0.id == botId || $0.username == username }) else {
+            throw VaultError.message("Koneksi atau daftar bot berubah. Coba lagi.")
+        }
+        let account = KeychainStore.accountName(forBotId: botId, isPrimary: false)
+        if KeychainStore.loadToken(accountName: account) != cleanToken {
+            KeychainStore.saveToken(cleanToken, accountName: account)
+        }
+        guard KeychainStore.loadToken(accountName: account) == cleanToken else {
+            throw VaultError.message("Token bot tambahan tidak dapat disimpan.")
+        }
         bots.append(BotAccount(id: botId, username: username, isPrimary: false))
         persistBots()
-        statusMessage = "Bot \(username) ditambahkan. Upload kini dirotasi antar \(bots.count) bot."
+        if expectedBot == nil {
+            statusMessage = "Bot \(username) ditambahkan. Upload kini dirotasi antar \(bots.count) bot."
+        }
     }
 
     func removeBot(_ bot: BotAccount) {

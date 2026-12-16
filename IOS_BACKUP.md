@@ -66,12 +66,30 @@ lain yang lebih baru bisa menutupi cadangan lama. Untuk kasus ini, dokumen di at
 20 MB, atau ekspor JSON, gunakan jalur File di bawah. Jangan unggah JSON tanpa
 enkripsi ke channel untuk mencoba pemulihan otomatis.
 
+### Bot utama berubah setelah reset (1.12.2)
+
+Gunakan **Pulihkan dari channel**. Aplikasi juga mencoba kunci otomatis
+dari bot tambahan yang sudah terhubung. Jika perlu, pilih **Coba kunci di
+iPhone ini**. Jangan putuskan koneksi karena kunci lokal bisa terhapus.
+
+Jika channel cocok dan bot pembuat cadangan belum terhubung, cocokkan
+**ID bot asal** dengan bot yang kamu kelola. Masukkan token bot itu hanya
+di kolom **Token bot asal** dalam aplikasi lalu pilih **Tambahkan bot asal
+dan periksa**. Bot harus menjadi admin channel yang sama. Penambahan ini
+menyimpan bot di Keychain dan mengikutsertakannya dalam rotasi unggahan,
+tanpa mengganti bot utama. Periksa pratinjau lalu konfirmasikan pemulihan.
+
+CloudVault memeriksa ulang identitas bot dan channel sebelum menulis indeks.
+Jika ID channel berbeda, impor dihentikan. ID pemilik file Telegram tetap
+mengacu ke bot asal, termasuk bagian video dan pasangan Live Photo. Untuk
+media milik bot lain, tambahkan kembali bot tersebut lewat Pengaturan.
+
 ### Jika cadangan gagal dibuka (1.12.1)
 
 Jangan hapus aplikasi atau cadangan lama. Periksa ID bot utama dan channel.
 Pilih **Coba kunci di iPhone ini** dan verifikasi identitas untuk mencoba kunci
 CloudVault yang masih bisa diakses di Keychain. Aplikasi tidak menyimpan kunci
-baru saat memeriksa, dan hanya mengizinkan pratinjau untuk bot dan channel asal.
+baru saat memeriksa, dan memverifikasi bot pembuat cadangan serta channel asal sebelum pratinjau.
 Jika pemutusan koneksi menghapus kunci atau akses Keychain berubah, kunci lama
 mungkin tidak tersedia.
 

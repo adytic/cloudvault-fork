@@ -13,6 +13,37 @@ struct BackupArchive: Codable {
 
     static let limit = 48_000_000
 
+    // The signed-in primary bot can differ from the primary at export.
+    // Older records used nil or "primary" for the original bot. Preserve
+    // explicit owners, especially for parts sent by a third bot.
+    func boundPayload() -> Store.IndexExport {
+        var copy = payload
+        let original = String(bot)
+        func owner(_ value: String?) -> String {
+            guard let value, !value.isEmpty, value != "primary" else { return original }
+            return value
+        }
+        func bind(_ parts: [VaultPart]?) -> [VaultPart]? {
+            parts?.map { part in
+                var result = part
+                result.botId = owner(part.botId)
+                return result
+            }
+        }
+        copy.items = payload.items.map { item in
+            var result = item
+            result.botId = owner(item.botId)
+            result.parts = bind(item.parts)
+            if var live = item.livePhoto {
+                live.botId = owner(live.botId)
+                live.parts = bind(live.parts)
+                result.livePhoto = live
+            }
+            return result
+        }
+        return copy
+    }
+
     func fingerprint() async throws -> Data {
         var snapshot = payload
         snapshot.exportedAt = Date(timeIntervalSince1970: 0)
@@ -43,7 +74,7 @@ struct BackupArchive: Codable {
         guard raw.count <= limit else { throw VaultError.message("Cadangan melebihi 48 MB.") }
         let archive = try IndexCipher.decode(Self.self, from: raw, keys: keys)
         let p = archive.payload
-        guard archive.version == 1, p.version == 1,
+        guard archive.version == 1, p.version == 1, archive.bot > 0, archive.channel != 0,
               Set(p.items.map(\.id)).count == p.items.count,
               Set(p.folders.map(\.id)).count == p.folders.count,
               p.items.allSatisfy({ $0.status == .done && !$0.fileName.isEmpty }) else {

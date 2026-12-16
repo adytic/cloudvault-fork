@@ -2,11 +2,12 @@ import XCTest
 
 final class NavigationUITests: XCTestCase {
     @MainActor
-    private func openRecovery(changedKey: Bool = false) -> XCUIApplication {
+    private func openRecovery(changedKey: Bool = false, scenario: String? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-NavigationFixture", "-RecoveryFixture", "-AppleLanguages", "(id)", "-AppleLocale", "id_ID"]
         if changedKey { app.launchArguments.append("-ChangedRecoveryKey") }
+        if let scenario { app.launchArguments.append(scenario) }
         app.launch()
         let transfer = app.tabBars.buttons["Transfer"].firstMatch
         XCTAssertTrue(transfer.waitForExistence(timeout: 25))
@@ -24,6 +25,23 @@ final class NavigationUITests: XCTestCase {
         XCTAssertTrue(channel.waitForExistence(timeout: 10))
         channel.tap()
         return app
+    }
+
+    @MainActor
+    func testRecoveryDifferentOwner() {
+        let app = openRecovery(scenario: "-DifferentOwner")
+        XCTAssertTrue(app.secureTextFields["recovery.ownerToken"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["recovery.commit"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["recovery.saved"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testRecoveryDifferentChannel() {
+        let app = openRecovery(scenario: "-DifferentChannel")
+        let error = app.descendants(matching: .any)["recovery.error"].firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["recovery.commit"].firstMatch.exists)
+        XCTAssertFalse(app.secureTextFields["recovery.ownerToken"].firstMatch.exists)
     }
 
     @MainActor
