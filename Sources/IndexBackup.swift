@@ -21,7 +21,7 @@ struct BackupArchive: Codable {
         return Data(SHA256.hash(data: try encoder.encode(snapshot)))
     }
 
-    func send(api: TelegramAPI, secret: String) async throws -> Int {
+    func send(api: TelegramAPI, secret: String) async throws -> (id: Int, size: Int64) {
         let sealed = try IndexCipher.seal(JSONEncoder().encode(self), using: secret)
         guard sealed.count <= Self.limit else {
             throw VaultError.message("Indeks melebihi 48 MB. Ekspor manual diperlukan.")
@@ -36,7 +36,7 @@ struct BackupArchive: Codable {
         defer { upload.cleanup() }
         try Task.checkCancellation()
         let message = try await api.sendPreparedDocument(upload) { _, _ in }
-        return message.messageId
+        return (message.messageId, Int64(sealed.count))
     }
 
     static func decode(_ raw: Data, secret: String) throws -> Self {
@@ -78,6 +78,10 @@ final class IndexBackup: ObservableObject {
     private let binding = "indexBackupChannel"
     private let history = "indexBackupHistory"
     private let stamp = "indexBackupDate"
+    private let lastPin = "indexBackupLastPin"
+    @Published var autoPin = UserDefaults.standard.bool(forKey: "indexBackupAutoPin") {
+        didSet { prefs.set(autoPin, forKey: "indexBackupAutoPin") }
+    }
 
     init() {
         mode = .existing(prefs.string(forKey: modePreference))
@@ -93,7 +97,8 @@ final class IndexBackup: ObservableObject {
         busy = false
         last = nil
         message = ""
-        for key in [pending, binding, history, stamp, modePreference, "indexBackupOwner", "indexBackupHash"] { prefs.removeObject(forKey: key) }
+        autoPin = false
+        for key in [pending, binding, history, stamp, lastPin, modePreference, "indexBackupOwner", "indexBackupHash"] { prefs.removeObject(forKey: key) }
         KeychainStore.deleteToken(accountName: account)
     }
 
@@ -219,6 +224,11 @@ final class IndexBackup: ObservableObject {
                 let generation = revision
                 let archive = BackupArchive(version: 1, channel: chat.id, bot: bot.id,
                                              payload: try store.snapshotForBackup())
+                guard !archive.payload.items.isEmpty || !archive.payload.folders.isEmpty else {
+                    prefs.set(false, forKey: pending)
+                    message = "Indeks kosong. Pulihkan cadangan lama atau tunggu unggahan selesai."
+                    return
+                }
                 let hash = try await archive.fingerprint()
                 guard session == current else { return }
                 if !force, prefs.data(forKey: "indexBackupHash") == hash {
@@ -226,20 +236,44 @@ final class IndexBackup: ObservableObject {
                     message = "Indeks tidak berubah."
                     return
                 }
-                let id = try await archive.send(api: api, secret: key)
+                let sent = try await archive.send(api: api, secret: key)
                 guard session == current else { return }
                 var ids = prefs.array(forKey: history) as? [Int] ?? []
-                ids.append(id)
-                prefs.set(Array(ids.suffix(7)), forKey: history)
+                ids.append(sent.id)
                 prefs.set(hash, forKey: "indexBackupHash")
                 last = archive.payload.exportedAt
                 prefs.set(last, forKey: stamp)
                 prefs.set(revision != generation, forKey: pending)
                 message = "Cadangan tersedia di #CloudVaultIndex."
-                if ids.count > 7 {
-                    do { try await api.deleteMessage(chatId: String(chat.id), messageId: ids[0]) }
+                var protected = chat.pinnedMessage?.messageId
+                if autoPin {
+                    if sent.size > ChannelPin.limit {
+                        message = "Cadangan tersimpan. Berkas di atas 20 MB memerlukan pemulihan lewat File."
+                    } else {
+                        do {
+                            try await api.pinBackup(channel: chat.id, message: sent.id)
+                            guard session == current else { return }
+                            protected = sent.id
+                            let previous = prefs.integer(forKey: lastPin)
+                            prefs.set(sent.id, forKey: lastPin)
+                            message = "Cadangan terbaru disematkan. Siap dipulihkan dari channel."
+                            // Only unpin our own tracked backup, never a user's other pin.
+                            if previous > 0, previous != sent.id, ids.contains(previous) {
+                                try? await api.unpinBackup(channel: chat.id, message: previous)
+                            }
+                        } catch {
+                            guard session == current else { return }
+                            message = "Cadangan tersimpan, tetapi gagal disematkan. Periksa izin Edit Pesan bot atau sematkan .cvbackup secara manual."
+                        }
+                    }
+                }
+                guard session == current else { return }
+                let rotation = ChannelPin.rotation(ids, protecting: protected)
+                prefs.set(rotation.keep, forKey: history)
+                if let old = rotation.retire {
+                    do { try await api.deleteMessage(chatId: String(chat.id), messageId: old) }
                     catch {
-                        if session == current { message = "Cadangan tersimpan. Versi lama gagal dihapus." }
+                        if session == current { message += " Versi lama gagal dihapus." }
                     }
                 }
             } catch {
@@ -275,6 +309,11 @@ struct IndexBackupSection: View {
             if let date = backup.last {
                 LabeledContent("Terakhir", value: date.formatted())
             }
+            Toggle("Sematkan cadangan terbaru", isOn: $backup.autoPin)
+                .disabled(backup.busy)
+                .accessibilityIdentifier("backup.autoPin")
+            Text("Untuk pemulihan langsung dari channel. Bot utama memerlukan izin Edit Pesan. Berlaku mulai cadangan berikutnya, hingga 20 MB.")
+                .font(.footnote).foregroundStyle(.secondary)
             if backup.enabled {
                 enabledControls
             } else {

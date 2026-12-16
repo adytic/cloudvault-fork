@@ -2,6 +2,13 @@
 
 [Panduan cadangan indeks terenkripsi iOS, pemulihan dan build IPA](IOS_BACKUP.md)
 
+### Pulihkan dari channel di iOS 1.12.0
+
+Sambungkan bot utama dan channel lama. Buka **Pengaturan → Pulihkan indeks →
+Pulihkan dari channel** untuk membaca .cvbackup yang disematkan, memeriksa
+pratinjau dan memulihkan indeks. Untuk pencadangan berikutnya, aktifkan
+**Sematkan cadangan terbaru**. [Panduan pemulihan](IOS_BACKUP.md).
+
 ### Thumbnail dan penyimpanan lokal iOS 1.11.0
 
 Buka **Pengaturan → Penyimpanan lokal → Kelola penyimpanan**. **Hapus cache**

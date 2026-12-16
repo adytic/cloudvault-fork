@@ -243,11 +243,13 @@ private extension Store {
             let json = try! JSONEncoder().encode(original)
             let imported = try! Store.IndexExport.parse(json)
             precondition(imported.items == original.items)
-            let key = IndexCipher.generate()
+            let key = try! BackupKeyMode.automatic.resolve(manual: nil, token: "test-only", channel: -100, bot: 1)
             let archive = BackupArchive(version: 1, channel: -100, bot: 1, payload: imported)
             let bytes = try! IndexCipher.seal(JSONEncoder().encode(archive), using: key)
             let checked = try! BackupArchive.decode(bytes, secret: key)
             precondition(checked.payload.items == original.items)
+            let info = #"{"id":-100,"pinned_message":{"message_id":17,"document":{"file_id":"fixture","file_name":"CloudVault-100.cvbackup"}}}"#
+            fixtureDocuments = ["chat": Data(info.utf8), "index": bytes]
             isConnected = true
             return
         }

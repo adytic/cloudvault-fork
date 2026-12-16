@@ -43,7 +43,30 @@ dan bot tambahan secara terpisah. Aplikasi melacak tujuh pesan terbaru per
 aktivasi. Pesan lama bisa tetap ada karena batas waktu/izin Telegram. Menonaktifkan
 fitur atau memutus koneksi menghapus kunci lokal dan riwayat rotasi.
 
-## Pemulihan di iPhone baru
+## Pemulihan langsung dari channel (1.12.0)
+
+1. Hubungkan kembali bot utama dan channel lama. Biarkan upload otomatis mati sampai indeks pulih.
+2. Buka **Pengaturan → Pulihkan indeks → Pulihkan dari channel**. CloudVault memakai
+   dokumen .cvbackup pada pesan sematan terbaru yang dilaporkan Telegram lewat getChat.
+   Bot tidak memindai seluruh riwayat. Untuk cadangan lama, cari #CloudVaultIndex
+   di Telegram dan sematkan pesan cadangan terbaru terlebih dahulu.
+3. Periksa tanggal, jumlah item, dan folder. Untuk kunci manual atau token yang
+   sudah diganti, gunakan salinan kunci lama dan pilih **Periksa kembali**.
+4. Pilih **Pulihkan indeks** atau **Gabungkan tanpa menimpa**. Tambahkan kembali
+   bot tambahan yang memiliki bagian media. Foto dan video dimuat sesuai kebutuhan.
+
+Untuk cadangan berikutnya, aktifkan **Sematkan cadangan terbaru** pada pengaturan
+cadangan indeks. Opsi ini awalnya mati. Bot memerlukan izin **Edit Pesan** di channel.
+Jika cadangan sudah aktif, gunakan **Cadangkan sekarang**. Aplikasi melepas sematan
+sebelumnya yang dicatatnya sendiri setelah sematan baru berhasil. Kegagalan menyematkan
+tidak membatalkan unggahan. Indeks kosong tidak diunggah.
+
+Telegram mengembalikan sematan dengan tanggal pengiriman paling baru, sehingga pesan
+lain yang lebih baru bisa menutupi cadangan lama. Untuk kasus ini, dokumen di atas
+20 MB, atau ekspor JSON, gunakan jalur File di bawah. Jangan unggah JSON tanpa
+enkripsi ke channel untuk mencoba pemulihan otomatis.
+
+## Pemulihan di iPhone baru melalui File
 
 1. Di channel Telegram yang sama cari #CloudVaultIndex, pilih versi sesuai
    tanggal dan simpan .cvbackup ke File. Unduh melalui aplikasi Telegram.

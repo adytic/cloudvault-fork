@@ -372,6 +372,11 @@ struct TelegramChat: Decodable {
     let title: String?
     let type: String?
     let username: String?
+    let pinnedMessage: ChannelPin?
+    enum CodingKeys: String, CodingKey {
+        case id, title, type, username
+        case pinnedMessage = "pinned_message"
+    }
 }
 
 struct TelegramFileInfo: Decodable {
@@ -844,6 +849,29 @@ struct TelegramAPI {
         let member: Member = try await call(
             "getChatMember", body: ["chat_id": chatId, "user_id": userId])
         return member.status
+    }
+
+    func pinBackup(channel: Int64, message: Int) async throws {
+        let pinned: Bool = try await call("pinChatMessage", body: [
+            "chat_id": channel, "message_id": message, "disable_notification": true
+        ])
+        guard pinned else { throw VaultError.message("Telegram menolak penyematan.") }
+    }
+
+    func unpinBackup(channel: Int64, message: Int) async throws {
+        guard message > 0 else { return }
+        let _: Bool = try await call("unpinChatMessage", body: [
+            "chat_id": channel, "message_id": message
+        ])
+    }
+
+    func fetchIndex(_ document: ChannelPin.Document,
+                    progress: @escaping (Int64, Int64) -> Void) async throws -> Data {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        try await downloadFile(fileId: document.fileId, to: temp, progress: progress)
+        try Task.checkCancellation()
+        return try ChannelPin.read(temp, document: document)
     }
 
     func deleteMessage(chatId: String, messageId: Int) async throws {

@@ -32,7 +32,7 @@ struct SetupView: View {
                 }
 
                 Section("Punya cadangan?") {
-                    Text("Hubungkan bot utama dan channel lama. Setelah terhubung, buka Pengaturan → Pulihkan indeks untuk memilih JSON atau .cvbackup. Jangan buat kunci baru.")
+                    Text("Hubungkan bot utama dan channel lama. Setelah terhubung, buka Pengaturan → Pulihkan indeks → Pulihkan dari channel. Jangan buat kunci baru.")
                         .font(.subheadline)
                 }
                 Section("Cara menyiapkan") {
@@ -648,7 +648,7 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("backup.restore")
             } footer: {
-                Text("Pilih ekspor JSON atau cadangan .cvbackup dari File.")
+                Text("Ambil cadangan langsung dari channel Telegram atau pilih berkas lokal.")
             }
             storageSection
 

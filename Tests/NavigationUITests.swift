@@ -19,6 +19,11 @@ final class NavigationUITests: XCTestCase {
         let pick = app.buttons["recovery.pick"].firstMatch
         XCTAssertTrue(pick.waitForExistence(timeout: 10))
         XCTAssertTrue(pick.isEnabled)
+        let channel = app.buttons["recovery.channel"].firstMatch
+        XCTAssertTrue(channel.waitForExistence(timeout: 10))
+        channel.tap()
+        XCTAssertTrue(app.buttons["recovery.commit"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["CloudVault-100.cvbackup"].firstMatch.exists)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Pemulihan indeks"
         shot.lifetime = .keepAlways
