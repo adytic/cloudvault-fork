@@ -2,10 +2,11 @@ import XCTest
 
 final class NavigationUITests: XCTestCase {
     @MainActor
-    func testRecoveryAfterReset() {
+    private func openRecovery(changedKey: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-NavigationFixture", "-RecoveryFixture", "-AppleLanguages", "(id)", "-AppleLocale", "id_ID"]
+        if changedKey { app.launchArguments.append("-ChangedRecoveryKey") }
         app.launch()
         let transfer = app.tabBars.buttons["Transfer"].firstMatch
         XCTAssertTrue(transfer.waitForExistence(timeout: 25))
@@ -22,6 +23,22 @@ final class NavigationUITests: XCTestCase {
         let channel = app.buttons["recovery.channel"].firstMatch
         XCTAssertTrue(channel.waitForExistence(timeout: 10))
         channel.tap()
+        return app
+    }
+
+    @MainActor
+    func testRecoveryKeyMismatch() {
+        let app = openRecovery(changedKey: true)
+        let saved = app.buttons["recovery.saved"].firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 15))
+        XCTAssertTrue(saved.isEnabled)
+        XCTAssertFalse(app.buttons["recovery.commit"].firstMatch.exists)
+    }
+
+    @MainActor
+    func testRecoveryAfterReset() {
+        let app = openRecovery()
+        let pick = app.buttons["recovery.pick"].firstMatch
         XCTAssertTrue(app.buttons["recovery.commit"].firstMatch.waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["CloudVault-100.cvbackup"].firstMatch.exists)
         let shot = XCTAttachment(screenshot: app.screenshot())

@@ -14,6 +14,7 @@ struct IndexRecoveryView: View {
     @State private var loading = false
     @State private var phase = ""
     @State private var fraction: Double?
+    @State private var connection = ""
     @State private var operation = UUID()
     @State private var replacing = false
     @State private var error: String?
@@ -59,12 +60,23 @@ struct IndexRecoveryView: View {
 
             if let encrypted, payload == nil, !loading {
                 Section("Buka cadangan terenkripsi") {
+                    if !connection.isEmpty { Text(connection).font(.footnote).foregroundStyle(.secondary) }
+                    Button("Coba kunci di iPhone ini", systemImage: "key.fill") {
+                        inspect(encrypted, saved: true)
+                    }
+                    .accessibilityIdentifier("recovery.saved")
+                    Text("Verifikasi dengan Face ID atau kode sandi. Kunci yang masih tersimpan di Keychain hanya digunakan di perangkat ini.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Gunakan kunci terpisah", isOn: $manual)
+                        .onChange(of: manual) { _, _ in secret = "" }
                     if manual {
                         SecureField("Kunci pemulihan lama", text: $secret)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                     }
-                    Button("Periksa kembali") { inspect(encrypted) }
+                    Button(manual ? "Periksa kunci terpisah" : "Coba lagi dengan kunci otomatis") {
+                        inspect(encrypted)
+                    }
+                    .disabled(manual && secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Text("Gunakan bot utama dan channel lama. Jika token berubah atau cadangan memakai kunci terpisah, tempel kunci asli yang sudah disimpan.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -131,6 +143,7 @@ struct IndexRecoveryView: View {
         cancel()
         name = url?.lastPathComponent ?? ""
         manual = false
+        connection = ""
         result = nil
         payload = nil
         encrypted = nil
@@ -139,8 +152,8 @@ struct IndexRecoveryView: View {
         inspect(nil, url: url)
     }
 
-    private func inspect(_ retry: Data?, url: URL? = nil) {
-        let entered = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func inspect(_ retry: Data?, url: URL? = nil, saved: Bool = false) {
+        let entered = saved ? "" : secret.trimmingCharacters(in: .whitespacesAndNewlines)
         secret = ""
         let mode: BackupKeyMode = manual ? .manual : .automatic
         let request = UUID()
@@ -177,6 +190,7 @@ struct IndexRecoveryView: View {
                 let channel = store.channelId
                 let account = try await RecoveryAccount.connect(store)
                 try Task.checkCancellation()
+                connection = "Bot \(account.bot) · Channel \(account.chat.id)"
                 if bytes == nil {
                     let document = try ChannelPin.resolve(account.chat.pinnedMessage)
                     name = document.fileName ?? "CloudVault.cvbackup"
@@ -194,11 +208,18 @@ struct IndexRecoveryView: View {
                     fraction = nil
                 }
                 guard let bytes else { throw ChannelPin.Problem.invalid }
+                let keys: [String]
+                if saved {
+                    phase = "Memverifikasi pemilik iPhone…"
+                    keys = try await IndexBackup.savedRecoveryKeys()
+                } else {
+                    keys = [try mode.resolve(manual: entered, token: account.token,
+                                             channel: account.chat.id, bot: account.bot)]
+                }
+                try Task.checkCancellation()
                 phase = "Memeriksa cadangan…"
-                let key = try mode.resolve(manual: entered, token: account.token,
-                                           channel: account.chat.id, bot: account.bot)
                 let archive = try await Task.detached(priority: .userInitiated) {
-                    try BackupArchive.decode(bytes, secret: key)
+                    try BackupArchive.decode(bytes, keys: keys)
                 }.value
                 try Task.checkCancellation()
                 guard account.chat.id == archive.channel, account.bot == archive.bot,
@@ -215,9 +236,16 @@ struct IndexRecoveryView: View {
                 case IndexCipher.Failure.invalidKey:
                     self.error = "Kunci tidak valid. Tempel kunci lengkap yang disimpan saat pencadangan."
                 case IndexCipher.Failure.invalidArchive:
-                    self.error = mode == .manual
-                        ? "Kunci salah atau cadangan rusak. Periksa kunci lama dan unduh ulang berkas jika perlu."
-                        : "Kunci otomatis tidak cocok atau berkas rusak. Periksa token dan channel lama atau gunakan kunci terpisah."
+                    if saved {
+                        self.error = "Kunci di iPhone ini tidak dapat membuka cadangan. Coba sematkan cadangan sebelumnya di Telegram, lalu ketuk Pulihkan dari channel."
+                    } else if mode == .manual {
+                        self.error = "Cadangan tidak dapat diverifikasi. Periksa kunci asli atau coba versi lain."
+                    } else {
+                        self.error = "Cadangan tidak dapat diverifikasi dengan kunci otomatis. Periksa bot utama dan channel di bawah. Jika sudah sesuai, coba kunci di iPhone ini atau versi cadangan sebelumnya."
+                    }
+                case is IndexCipher.RecoveryError:
+                    encrypted = nil
+                    self.error = safeErrorText(error)
                 default:
                     self.error = safeErrorText(error)
                 }

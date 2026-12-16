@@ -22,6 +22,43 @@ enum IndexCipher {
         return header + combined
     }
 
+    // A decoded but incompatible index must never be reported as a bad key.
+    // Only try keys supplied by the user or retrieved from this app's Keychain.
+    enum RecoveryError: LocalizedError {
+        case incompatible(String)
+        var errorDescription: String? {
+            switch self {
+            case .incompatible(let field):
+                return "Kunci cocok. Isi indeks tidak dapat dibaca (\(field)). Simpan berkas ini dan coba cadangan sebelumnya atau ekspor JSON."
+            }
+        }
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data, keys: [String]) throws -> T {
+        guard !keys.isEmpty else { throw Failure.invalidKey }
+        for key in keys {
+            try Task.checkCancellation()
+            guard let plain = try? open(data, using: key) else { continue }
+            do {
+                return try JSONDecoder().decode(type, from: plain)
+            } catch let error as DecodingError {
+                // Never display or log raw decrypted values or decoder debug descriptions.
+                let path: [CodingKey]
+                switch error {
+                case .keyNotFound(let key, let context): path = context.codingPath + [key]
+                case .typeMismatch(_, let context), .valueNotFound(_, let context),
+                     .dataCorrupted(let context): path = context.codingPath
+                @unknown default: path = []
+                }
+                let field = path.map { $0.intValue.map(String.init) ?? $0.stringValue }.joined(separator: ".")
+                throw RecoveryError.incompatible(field.isEmpty ? "format JSON" : field)
+            } catch {
+                throw RecoveryError.incompatible("format indeks")
+            }
+        }
+        throw Failure.invalidArchive
+    }
+
     static func open(_ data: Data, using text: String) throws -> Data {
         guard data.starts(with: header) else { throw Failure.invalidArchive }
         let box = try AES.GCM.SealedBox(combined: data.dropFirst(header.count))

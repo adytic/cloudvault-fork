@@ -2,7 +2,7 @@ name: iOS unsigned IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10, ios/optional-key-1.8.11, ios/streaming-1.9.0, ios/live-photo-1.9.1, ios/info-1.9.2, ios/background-1.10.0, ios/fast-stream-1.10.1, ios/thumbnails-1.11.0, ios/import-1.11.1, ios/channel-1.12.0]
+    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10, ios/optional-key-1.8.11, ios/streaming-1.9.0, ios/live-photo-1.9.1, ios/info-1.9.2, ios/background-1.10.0, ios/fast-stream-1.10.1, ios/thumbnails-1.11.0, ios/import-1.11.1, ios/channel-1.12.0, ios/recovery-1.12.1]
     tags: ['ios-v*']
     paths:
       - 'Sources/**'

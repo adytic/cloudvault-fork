@@ -39,21 +39,15 @@ struct BackupArchive: Codable {
         return (message.messageId, Int64(sealed.count))
     }
 
-    static func decode(_ raw: Data, secret: String) throws -> Self {
+    static func decode(_ raw: Data, keys: [String]) throws -> Self {
         guard raw.count <= limit else { throw VaultError.message("Cadangan melebihi 48 MB.") }
-        let archive: Self
-        do {
-            let data = try IndexCipher.open(raw, using: secret)
-            archive = try JSONDecoder().decode(Self.self, from: data)
-        } catch {
-            throw IndexCipher.Failure.invalidArchive
-        }
+        let archive = try IndexCipher.decode(Self.self, from: raw, keys: keys)
         let p = archive.payload
         guard archive.version == 1, p.version == 1,
               Set(p.items.map(\.id)).count == p.items.count,
               Set(p.folders.map(\.id)).count == p.folders.count,
               p.items.allSatisfy({ $0.status == .done && !$0.fileName.isEmpty }) else {
-            throw VaultError.message("Format indeks tidak didukung.")
+            throw VaultError.message("Kunci cocok. Versi indeks belum didukung atau ada item yang tidak valid. Coba cadangan sebelumnya.")
         }
         return archive
     }
@@ -68,8 +62,34 @@ final class IndexBackup: ObservableObject {
     private let prefs = UserDefaults.standard
     @Published private(set) var mode: BackupKeyMode = .manual
     private let modePreference = "indexBackupKeyMode"
+    private static let manualAccount = "index-backup-v1"
+    private static let automaticAccount = "index-backup-auto-v1"
     private var account: String {
-        mode == .manual ? "index-backup-v1" : "index-backup-auto-v1"
+        mode == .manual ? Self.manualAccount : Self.automaticAccount
+    }
+
+    // Recovery is read-only and also works when preferences were reset.
+    // Never enable backup, generate a replacement key or touch the clipboard here.
+    static func savedRecoveryKeys() async throws -> [String] {
+        let context = LAContext()
+        let approved: Bool
+        do {
+            approved = try await context.evaluatePolicy(.deviceOwnerAuthentication,
+                localizedReason: "Gunakan kunci tersimpan untuk membuka cadangan CloudVault.")
+        } catch {
+            throw VaultError.message("Verifikasi iPhone belum berhasil. Coba lagi dengan Face ID atau kode sandi.")
+        }
+        try Task.checkCancellation()
+        guard approved else { throw VaultError.message("Verifikasi iPhone diperlukan.") }
+        let keys = [automaticAccount, manualAccount].compactMap { name -> String? in
+            guard let value = KeychainStore.loadToken(accountName: name),
+                  (try? IndexCipher.key(value)) != nil else { return nil }
+            return value
+        }
+        guard !keys.isEmpty else {
+            throw VaultError.message("Tidak ada kunci CloudVault yang dapat diakses di iPhone ini. Coba cadangan sebelumnya atau pilih ekspor JSON.")
+        }
+        return keys
     }
     private var timer: Task<Void, Never>?
     private var session = UUID()

@@ -51,7 +51,7 @@ fitur atau memutus koneksi menghapus kunci lokal dan riwayat rotasi.
    Bot tidak memindai seluruh riwayat. Untuk cadangan lama, cari #CloudVaultIndex
    di Telegram dan sematkan pesan cadangan terbaru terlebih dahulu.
 3. Periksa tanggal, jumlah item, dan folder. Untuk kunci manual atau token yang
-   sudah diganti, gunakan salinan kunci lama dan pilih **Periksa kembali**.
+   sudah diganti, gunakan salinan kunci lama dan pilih **Periksa kunci terpisah**.
 4. Pilih **Pulihkan indeks** atau **Gabungkan tanpa menimpa**. Tambahkan kembali
    bot tambahan yang memiliki bagian media. Foto dan video dimuat sesuai kebutuhan.
 
@@ -66,6 +66,20 @@ lain yang lebih baru bisa menutupi cadangan lama. Untuk kasus ini, dokumen di at
 20 MB, atau ekspor JSON, gunakan jalur File di bawah. Jangan unggah JSON tanpa
 enkripsi ke channel untuk mencoba pemulihan otomatis.
 
+### Jika cadangan gagal dibuka (1.12.1)
+
+Jangan hapus aplikasi atau cadangan lama. Periksa ID bot utama dan channel.
+Pilih **Coba kunci di iPhone ini** dan verifikasi identitas untuk mencoba kunci
+CloudVault yang masih bisa diakses di Keychain. Aplikasi tidak menyimpan kunci
+baru saat memeriksa, dan hanya mengizinkan pratinjau untuk bot dan channel asal.
+Jika pemutusan koneksi menghapus kunci atau akses Keychain berubah, kunci lama
+mungkin tidak tersedia.
+
+Jika pesan **Kunci cocok** muncul, catat nama kolom yang tidak terbaca.
+Jangan bagikan isi indeks, token atau kunci. Untuk mencoba versi lain, lepaskan
+sematan cadangan terbaru tanpa menghapus pesannya, sematkan versi sebelumnya,
+lalu pilih **Pulihkan dari channel** lagi. Periksa nama berkas dan tanggalnya.
+
 ## Pemulihan di iPhone baru melalui File
 
 1. Di channel Telegram yang sama cari #CloudVaultIndex, pilih versi sesuai
@@ -78,7 +92,7 @@ enkripsi ke channel untuk mencoba pemulihan otomatis.
 4. Periksa jumlah item, tanggal, dan folder. Untuk .cvbackup, CloudVault
    memeriksa bot dan channel asli. Jika memakai kunci manual, versi 1.8.10
    atau sebelumnya, atau token yang diganti, pilih **Gunakan kunci terpisah**
-   dan masukkan kunci lama. Ketuk **Periksa kembali**. Pilih **Pulihkan indeks**
+   dan masukkan kunci lama. Ketuk **Periksa kunci terpisah**. Pilih **Pulihkan indeks**
    atau **Gabungkan tanpa menimpa**. JSON juga menawarkan penggantian setelah
    konfirmasi. Unggahan lama yang tertunda dijeda setelah impor.
 5. Periksa jumlah item dan coba unduh contoh foto, video, serta Live Photo.

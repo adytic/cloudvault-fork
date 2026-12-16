@@ -47,6 +47,21 @@ struct IndexCipherTests {
         let previous = Data(base64Encoded: "Q1ZJWDAxAAECAwQFBgcICQoLK2exeqac4ljbCM+7gK/sFvMJcIPScbbpcaGQedo=")!
         let previousPlain = try IndexCipher.open(previous, using: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")
         precondition(previousPlain == Data("legacy CVIX01".utf8))
+        struct Index: Decodable { let version: Int }
+        let example = try IndexCipher.seal(Data(#"{"version":1}"#.utf8), using: key)
+        let result = try IndexCipher.decode(Index.self, from: example, keys: [derived, key])
+        precondition(result.version == 1)
+        do {
+            _ = try IndexCipher.decode(Index.self, from: example, keys: [derived])
+            preconditionFailure("Wrong key accepted")
+        } catch IndexCipher.Failure.invalidArchive {}
+        let mismatch = try IndexCipher.seal(Data(#"{"version":"private-value"}"#.utf8), using: key)
+        do {
+            _ = try IndexCipher.decode(Index.self, from: mismatch, keys: [key, derived])
+            preconditionFailure("Incompatible index accepted")
+        } catch IndexCipher.RecoveryError.incompatible(let field) {
+            precondition(field == "version")
+        }
         print("IndexCipher tests passed")
     }
 }
