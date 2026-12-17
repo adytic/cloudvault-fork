@@ -612,7 +612,8 @@ final class Store: ObservableObject {
         return url
     }
 
-    func applyIndexImport(_ payload: IndexExport, merge: Bool) throws -> String {
+    func applyIndexImport(_ payload: IndexExport, merge: Bool,
+                          staged: [UUID: URL] = [:]) throws -> String {
         guard !indexLoadFailed, !foldersLoadFailed, UIApplication.shared.isProtectedDataAvailable else {
             throw VaultError.message("Indeks lokal belum terbaca. Buka kunci perangkat dan coba lagi.")
         }
@@ -646,7 +647,30 @@ final class Store: ObservableObject {
             next.append(item)
         }
         let added = next.count - before, addedFolders = nextFolders.count - beforeFolders
-        if added == 0 && addedFolders == 0 { return "Semua item dan folder sudah ada di indeks lokal." }
+        var installed: [URL] = []
+        var committed = false
+        defer {
+            if !committed { for url in installed { try? FileManager.default.removeItem(at: url) } }
+        }
+        if !staged.isEmpty {
+            let directory = LocalFiles.thumbsDir
+            let originals = Dictionary(uniqueKeysWithValues: payload.items.map { ($0.id, $0) })
+            for i in next.indices {
+                let item = next[i]
+                guard let source = staged[item.id], item.deletedAt == nil, item.kind != .file,
+                      let original = originals[item.id], item.kind == original.kind,
+                      item.sha256 == original.sha256, item.telegramFileId == original.telegramFileId else { continue }
+                let name = item.id.uuidString + ".jpg"
+                let target = directory.appendingPathComponent(name)
+                // Do not overwrite thumbnails generated since the preview was opened.
+                do {
+                    try FileManager.default.moveItem(at: source, to: target)
+                    installed.append(target)
+                    next[i].thumbnailName = name
+                } catch { continue }
+            }
+        }
+        if added == 0 && addedFolders == 0 && installed.isEmpty { return "Semua item dan folder sudah ada di indeks lokal." }
 
         // Report success only after both protected files have been written.
         let encoder = JSONEncoder()
@@ -661,12 +685,14 @@ final class Store: ObservableObject {
             try previousFolders.write(to: LocalFiles.foldersURL, options: options)
             throw error
         }
+        committed = true
         invalidatePosters()
         folders = nextFolders
         items = next
         writeFolderSnapshot()
         indexBackup.changed(self)
-        return "\(added) item dan \(addedFolders) folder dipulihkan. Buka Galeri atau File untuk memeriksanya."
+        let previews = installed.isEmpty ? "" : " \(installed.count) thumbnail dipulihkan."
+        return "\(added) item dan \(addedFolders) folder dipulihkan." + previews + " Buka Galeri atau File untuk memeriksanya."
     }
 
     func update(_ item: VaultItem) {

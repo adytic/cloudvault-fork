@@ -249,10 +249,18 @@ private extension Store {
             let args = ProcessInfo.processInfo.arguments
             let archivedBot: Int64 = args.contains("-DifferentOwner") ? 2 : 1
             let archivedChannel: Int64 = args.contains("-DifferentChannel") ? -200 : -100
-            let archive = BackupArchive(version: 1, channel: archivedChannel, bot: archivedBot, payload: imported)
+            var archive = BackupArchive(version: 1, channel: archivedChannel, bot: archivedBot, payload: imported)
+            if args.contains("-PackPreview") {
+                archive.thumbnails = [ThumbnailPack(file: "test-pack", bytes: 4096,
+                    hashes: [example.id.uuidString: Data(repeating: 1, count: 32)])]
+            }
             let bytes = try! IndexCipher.seal(JSONEncoder().encode(archive), using: key)
             let checked = try! BackupArchive.decode(bytes, keys: [key])
             precondition(checked.payload.items == original.items)
+            precondition(checked.thumbnails == archive.thumbnails)
+            precondition((checked.vault != nil) == args.contains("-PackPreview"))
+            let fields = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(checked)) as! [String: Any]
+            precondition(fields["vault"] == nil)
             var mixed = example
             let legacy = VaultPart(index: 0, messageId: 10, telegramFileId: "x", size: 8, botId: "primary")
             let other = VaultPart(index: 1, messageId: 11, telegramFileId: "y", size: 8, botId: "3")

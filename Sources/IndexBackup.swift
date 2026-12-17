@@ -10,6 +10,10 @@ struct BackupArchive: Codable {
     let channel: Int64
     let bot: Int64
     let payload: Store.IndexExport
+    var thumbnails: [ThumbnailPack]?
+    // Exists in memory only while inspecting/restoring. Never encode keys.
+    var vault: ThumbnailVault?
+    enum CodingKeys: String, CodingKey { case version, channel, bot, payload, thumbnails }
 
     static let limit = 48_000_000
 
@@ -49,11 +53,27 @@ struct BackupArchive: Codable {
         snapshot.exportedAt = Date(timeIntervalSince1970: 0)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        return Data(SHA256.hash(data: try encoder.encode(snapshot)))
+        var digest = SHA256()
+        digest.update(data: try encoder.encode(snapshot))
+        if let thumbnails { digest.update(data: try encoder.encode(thumbnails)) }
+        return Data(digest.finalize())
     }
 
-    func send(api: TelegramAPI, secret: String) async throws -> (id: Int, size: Int64) {
-        let sealed = try IndexCipher.seal(JSONEncoder().encode(self), using: secret)
+    func send(api: TelegramAPI, secret: String) async throws -> (id: Int, size: Int64, omitted: Bool) {
+        var encoded = try JSONEncoder().encode(self)
+        var omitted = false
+        // Optional references must not turn a channel-restorable index into
+        // a local-only file or prevent an otherwise valid backup.
+        if thumbnails != nil, encoded.count + 34 > ChannelPin.limit {
+            var basic = self
+            basic.thumbnails = nil
+            let small = try JSONEncoder().encode(basic)
+            if small.count + 34 <= ChannelPin.limit || encoded.count + 34 > Self.limit {
+                encoded = small
+                omitted = true
+            }
+        }
+        let sealed = try IndexCipher.seal(encoded, using: secret)
         guard sealed.count <= Self.limit else {
             throw VaultError.message("Indeks melebihi 48 MB. Ekspor manual diperlukan.")
         }
@@ -67,12 +87,17 @@ struct BackupArchive: Codable {
         defer { upload.cleanup() }
         try Task.checkCancellation()
         let message = try await api.sendPreparedDocument(upload) { _, _ in }
-        return (message.messageId, Int64(sealed.count))
+        return (message.messageId, Int64(sealed.count), omitted)
     }
 
     static func decode(_ raw: Data, keys: [String]) throws -> Self {
         guard raw.count <= limit else { throw VaultError.message("Cadangan melebihi 48 MB.") }
-        let archive = try IndexCipher.decode(Self.self, from: raw, keys: keys)
+        let (decoded, secret) = try IndexCipher.decodeWithKey(Self.self, from: raw, keys: keys)
+        var archive = decoded
+        if archive.thumbnails?.isEmpty == false {
+            archive.vault = try ThumbnailVault(secret: secret, channel: archive.channel, bot: archive.bot,
+                                               directory: LocalFiles.baseDir)
+        }
         let p = archive.payload
         guard archive.version == 1, p.version == 1, archive.bot > 0, archive.channel != 0,
               Set(p.items.map(\.id)).count == p.items.count,
@@ -122,6 +147,10 @@ final class IndexBackup: ObservableObject {
         }
         return keys
     }
+    @Published var includeThumbnails = UserDefaults.standard.object(forKey: "indexBackupThumbnails") as? Bool ?? true {
+        didSet { prefs.set(includeThumbnails, forKey: "indexBackupThumbnails") }
+    }
+    private var sending: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var session = UUID()
     private var revision = 0
@@ -141,6 +170,8 @@ final class IndexBackup: ObservableObject {
     }
 
     func stop() {
+        sending?.cancel()
+        sending = nil
         timer?.cancel()
         timer = nil
         session = UUID()
@@ -254,11 +285,12 @@ final class IndexBackup: ObservableObject {
         busy = true
         message = "Mencadangkan…"
         let current = session
-        Task {
+        sending = Task {
             var delay: UInt64 = 30
             defer {
                 if session == current {
                     busy = false
+                    sending = nil
                     resume(store, after: delay)
                 }
             }
@@ -273,20 +305,52 @@ final class IndexBackup: ObservableObject {
                 prefs.set(identity, forKey: "indexBackupOwner")
                 let key = try keyForUpload(token: api.token, channel: chat.id, bot: bot.id)
                 let generation = revision
-                let archive = BackupArchive(version: 1, channel: chat.id, bot: bot.id,
+                var archive = BackupArchive(version: 1, channel: chat.id, bot: bot.id,
                                              payload: try store.snapshotForBackup())
                 guard !archive.payload.items.isEmpty || !archive.payload.folders.isEmpty else {
                     prefs.set(false, forKey: pending)
                     message = "Indeks kosong. Pulihkan cadangan lama atau tunggu unggahan selesai."
                     return
                 }
+                var retry = false
+                var summary = ""
+                if includeThumbnails {
+                    let ids = archive.payload.items.filter { $0.kind != .file && $0.deletedAt == nil }.map(\.id)
+                    let vault = try ThumbnailVault(secret: key, channel: chat.id, bot: bot.id, directory: LocalFiles.baseDir)
+                    message = "Memeriksa \(ids.count) thumbnail…"
+                    let packs: [ThumbnailPack]
+                    do {
+                        packs = try await vault.build(ids: ids, directory: LocalFiles.thumbsDir) { data, number in
+                            try Task.checkCancellation()
+                            guard session == current else { throw CancellationError() }
+                            message = "Mengunggah paket thumbnail \(number)…"
+                            let file = try await api.sendThumbnailPack(data, channel: chat.id, cellular: !store.wifiOnly)
+                            // Pace sends to the same Telegram channel, including the final index.
+                            try await Task.sleep(nanoseconds: 1_100_000_000)
+                            return file
+                        }
+                    } catch {
+                        try Task.checkCancellation()
+                        packs = vault.existing(ids: Set(ids))
+                        retry = true
+                        delay = 300
+                    }
+                    guard current == session else { return }
+                    if !packs.isEmpty { archive.thumbnails = packs }
+                    let count = packs.reduce(0) { $0 + $1.hashes.count }
+                    summary = " \(count)/\(ids.count) thumbnail dalam \(packs.count) paket."
+                    if retry { summary += " Paket yang gagal akan dicoba lagi." }
+                }
+                try Task.checkCancellation()
+                guard session == current else { return }
                 let hash = try await archive.fingerprint()
                 guard session == current else { return }
                 if !force, prefs.data(forKey: "indexBackupHash") == hash {
-                    prefs.set(revision != generation, forKey: pending)
-                    message = "Indeks tidak berubah."
+                    prefs.set(retry || revision != generation, forKey: pending)
+                    message = "Indeks tidak berubah." + summary
                     return
                 }
+                message = "Mengunggah indeks…"
                 let sent = try await archive.send(api: api, secret: key)
                 guard session == current else { return }
                 var ids = prefs.array(forKey: history) as? [Int] ?? []
@@ -294,7 +358,7 @@ final class IndexBackup: ObservableObject {
                 prefs.set(hash, forKey: "indexBackupHash")
                 last = archive.payload.exportedAt
                 prefs.set(last, forKey: stamp)
-                prefs.set(revision != generation, forKey: pending)
+                prefs.set(retry || revision != generation, forKey: pending)
                 message = "Cadangan tersedia di #CloudVaultIndex."
                 var protected = chat.pinnedMessage?.messageId
                 if autoPin {
@@ -319,6 +383,7 @@ final class IndexBackup: ObservableObject {
                     }
                 }
                 guard session == current else { return }
+                message += sent.omitted ? " Referensi thumbnail tidak disertakan agar indeks tetap dalam batas ukuran." : summary
                 let rotation = ChannelPin.rotation(ids, protecting: protected)
                 prefs.set(rotation.keep, forKey: history)
                 if let old = rotation.retire {
@@ -360,6 +425,12 @@ struct IndexBackupSection: View {
             if let date = backup.last {
                 LabeledContent("Terakhir", value: date.formatted())
             }
+            Toggle("Sertakan thumbnail", isOn: $backup.includeThumbnails)
+                .disabled(backup.busy)
+                .accessibilityIdentifier("backup.thumbnails")
+                .onChange(of: backup.includeThumbnails) { _, _ in backup.changed(store) }
+            Text("Thumbnail lokal disimpan dalam paket terenkripsi di Telegram. Hanya gambar baru atau berubah yang dikirim. Paket lama tetap tersedia untuk cadangan terdahulu.")
+                .font(.footnote).foregroundStyle(.secondary)
             Toggle("Sematkan cadangan terbaru", isOn: $backup.autoPin)
                 .disabled(backup.busy)
                 .accessibilityIdentifier("backup.autoPin")

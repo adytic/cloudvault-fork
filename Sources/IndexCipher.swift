@@ -35,12 +35,16 @@ enum IndexCipher {
     }
 
     static func decode<T: Decodable>(_ type: T.Type, from data: Data, keys: [String]) throws -> T {
+        try decodeWithKey(type, from: data, keys: keys).0
+    }
+
+    static func decodeWithKey<T: Decodable>(_ type: T.Type, from data: Data, keys: [String]) throws -> (T, String) {
         guard !keys.isEmpty else { throw Failure.invalidKey }
         for key in keys {
             try Task.checkCancellation()
             guard let plain = try? open(data, using: key) else { continue }
             do {
-                return try JSONDecoder().decode(type, from: plain)
+                return (try JSONDecoder().decode(type, from: plain), key)
             } catch let error as DecodingError {
                 // Never display or log raw decrypted values or decoder debug descriptions.
                 let path: [CodingKey]

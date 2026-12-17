@@ -1,5 +1,35 @@
 # Cadangan indeks iOS dan IPA unsigned
 
+## Paket thumbnail di versi 1.13.0
+
+- **Sertakan thumbnail** aktif secara bawaan untuk cadangan indeks terenkripsi.
+  Paket pertama berisi JPEG lokal dari foto dan video yang sudah selesai
+  diunggah dan tidak berada di Baru Dihapus. Agar koleksi lama ikut lengkap,
+  jalankan **Pengaturan → Penyimpanan lokal → Kelola penyimpanan → Pulihkan
+  thumbnail yang hilang** lewat Wi-Fi sebelum memilih **Cadangkan sekarang**.
+  Pencadangan paket tidak mengunduh media asli.
+- Setiap paket memuat hingga 400 gambar atau 12 MB data JPEG, dikirim sebagai
+  dokumen `.cvthumb` oleh bot pembuat indeks. CloudVault memakai AES-GCM dengan
+  kunci turunan terpisah untuk paket dan katalog lokal per bot, channel, dan
+  kunci indeks. Rujukan dan sidik gambar SHA-256 ada di dalam `.cvbackup`.
+  Perubahan nama atau folder tidak memicu unggahan ulang JPEG yang sama.
+  Perubahan bot, channel, atau kunci memerlukan paket baru.
+- Jangan hapus pesan `#CloudVaultThumbs` yang masih digunakan. Rotasi tujuh
+  versi hanya menghapus pesan indeks. Paket lama dapat memuat pratinjau
+  yang sudah dihapus dari galeri dan tetap tersimpan terenkripsi di channel.
+  Mematikan opsi ini tidak menghapus paket terdahulu.
+- Sematkan pesan `#CloudVaultIndex` seperti biasa. Saat pratinjau, periksa jumlah
+  gambar dan ukuran paket. **Pulihkan thumbnail** aktif otomatis di Wi-Fi.
+  Bila dimatikan, indeks tetap dapat dipulihkan. Aktifkan kembali saat mengimpor
+  ulang untuk melengkapi thumbnail yang kosong. Berkas indeks lama dan JSON
+  tetap memakai alur lama.
+- Paket diunduh melalui bot pembuat indeks, termasuk ketika bot itu kini bot
+  tambahan. Gambar disiapkan sementara dan diverifikasi sebelum disimpan.
+  Paket yang gagal tidak menghalangi impor indeks. Galeri masih bisa mengambil
+  thumbnail yang kosong seperti biasa. Jika rujukan membuat indeks melampaui
+  batas pemulihan channel atau ukuran unggahan, CloudVault dapat menyimpan
+  indeks tanpa paket dan menampilkan pemberitahuan.
+
 ## Pilih metode pemulihan
 
 Buka Pengaturan → Cadangan indeks terenkripsi. Cadangan baru selalu memakai

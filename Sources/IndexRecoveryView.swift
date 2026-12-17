@@ -11,6 +11,9 @@ struct IndexRecoveryView: View {
     @State private var payload: Store.IndexExport?
     @State private var verified: RecoveryRoute?
     @State private var pending: BackupArchive?
+    @State private var vault: ThumbnailVault?
+    @State private var packs: [ThumbnailPack] = []
+    @State private var restoreThumbnails = true
     @State private var botToken = ""
     @State private var loading = false
     @State private var phase = ""
@@ -107,6 +110,7 @@ struct IndexRecoveryView: View {
                     LabeledContent("Diekspor", value: payload.exportedAt.formatted())
                     LabeledContent("Item", value: "\(payload.items.count)")
                     LabeledContent("Folder", value: "\(payload.folders.count)")
+                    if !packs.isEmpty { thumbnailControls }
                     if verified == nil {
                         Text("JSON tidak terenkripsi. Gunakan ekspor milikmu dan periksa channel yang terhubung.")
                             .font(.footnote)
@@ -149,6 +153,21 @@ struct IndexRecoveryView: View {
         }
     }
 
+    @ViewBuilder private var thumbnailControls: some View {
+        let count = packs.reduce(0) { $0 + $1.hashes.count }
+        let size = packs.reduce(Int64(0)) { $0 + Int64(clamping: min(ThumbnailVault.maxBytes, max(0, $1.bytes))) }
+        Toggle("Pulihkan thumbnail", isOn: $restoreThumbnails)
+            .accessibilityIdentifier("recovery.thumbnails")
+        Text("\(count) thumbnail · \(packs.count) paket · \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))")
+            .font(.footnote).foregroundStyle(.secondary)
+        if store.wifiOnly && !store.isOnWifi {
+            Text("Sambungkan ke Wi-Fi atau matikan pemulihan thumbnail untuk melanjutkan dengan indeks saja.")
+                .font(.footnote).foregroundStyle(.orange)
+        } else if !store.isOnWifi {
+            Text("Unduhan paket dapat menggunakan data seluler.").font(.footnote)
+        }
+    }
+
     private func cancel() {
         operation = UUID()
         work?.cancel()
@@ -169,6 +188,8 @@ struct IndexRecoveryView: View {
         encrypted = nil
         verified = nil
         pending = nil
+        vault = nil
+        packs = []
         inspect(nil, url: url)
     }
 
@@ -330,6 +351,9 @@ struct IndexRecoveryView: View {
         try Task.checkCancellation()
         guard account.matches(store), channel == store.channelId else { throw RecoveryRoute.changed }
         verified = route
+        vault = archive.vault
+        packs = archive.thumbnails ?? []
+        restoreThumbnails = store.isOnWifi
         payload = value
         pending = nil
         encrypted = nil
@@ -343,17 +367,53 @@ struct IndexRecoveryView: View {
         error = nil
         phase = "Memeriksa koneksi dan memulihkan indeks…"
         work = Task { @MainActor in
-            defer { if operation == request { loading = false; work = nil } }
+            defer { if operation == request { loading = false; work = nil; fraction = nil } }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: folder) }
             do {
+                var staged = ThumbnailVault.Staged()
                 if let route {
                     let account = try await RecoveryAccount.connect(store)
                     try await route.validate(account, store: store)
+                    if restoreThumbnails, !packs.isEmpty, let vault {
+                        guard !store.wifiOnly || store.isOnWifi else {
+                            throw VaultError.message("Wi-Fi diperlukan. Kamu juga bisa memulihkan indeks saja.")
+                        }
+                        let source = route.owner == route.primary ? store.api : store.ownerAPI(forBotId: String(route.owner))
+                        guard let source else { throw RecoveryRoute.changed }
+                        let wanted = Set(value.items.filter {
+                            $0.kind != .file && $0.deletedAt == nil && store.item(id: $0.id)?.thumbnailName == nil
+                        }.map(\.id))
+                        let total = packs.count
+                        staged = try await vault.stage(packs, wanted: wanted, directory: folder) { pack, number in
+                            try Task.checkCancellation()
+                            guard operation == request, account.matches(store), store.channelId == route.setting
+                            else { throw CancellationError() }
+                            phase = "Mengambil paket thumbnail \(number) dari \(total)…"
+                            fraction = Double(number - 1) / Double(total)
+                            return try await source.downloadThumbnailPack(pack, cellular: !store.wifiOnly)
+                        }
+                        fraction = nil
+                        phase = "Menyimpan indeks…"
+                        let refreshed = try await RecoveryAccount.connect(store)
+                        try await route.validate(refreshed, store: store)
+                    }
                 }
                 try Task.checkCancellation()
                 guard operation == request else { return }
-                result = try store.applyIndexImport(value, merge: merge)
+                var note = try store.applyIndexImport(value, merge: merge, staged: staged.files)
+                if staged.failed > 0 {
+                    note += " \(staged.failed) paket tidak lengkap. Coba Pulihkan thumbnail yang hilang di penyimpanan lokal."
+                }
+                if let vault, !staged.verified.isEmpty {
+                    let restored = staged.verified
+                    Task(priority: .utility) { await vault.remember(restored) }
+                }
+                result = note
                 payload = nil
                 verified = nil
+                vault = nil
+                packs = []
             } catch {
                 guard operation == request, !Task.isCancelled else { return }
                 self.error = safeErrorText(error)

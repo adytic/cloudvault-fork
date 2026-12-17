@@ -54,11 +54,23 @@ final class NavigationUITests: XCTestCase {
     }
 
     @MainActor
+    func testRecoveryWithThumbnailPacks() {
+        let app = openRecovery(scenario: "-PackPreview")
+        XCTAssertTrue(app.switches["recovery.thumbnails"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["recovery.commit"].firstMatch.exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Pemulihan paket thumbnail"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    @MainActor
     func testRecoveryAfterReset() {
         let app = openRecovery()
         let pick = app.buttons["recovery.pick"].firstMatch
         XCTAssertTrue(app.buttons["recovery.commit"].firstMatch.waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["CloudVault-100.cvbackup"].firstMatch.exists)
+        XCTAssertFalse(app.switches["recovery.thumbnails"].firstMatch.exists)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Pemulihan indeks"
         shot.lifetime = .keepAlways

@@ -2,6 +2,13 @@
 
 [Panduan cadangan indeks terenkripsi iOS, pemulihan dan build IPA](IOS_BACKUP.md)
 
+### Paket thumbnail terenkripsi di iOS 1.13.0
+
+Buka **Pengaturan → Cadangan indeks terenkripsi**, periksa **Sertakan thumbnail**
+dan pilih **Cadangkan sekarang**. Saat memulihkan, periksa **Pulihkan thumbnail**
+di pratinjau. Simpan pesan `#CloudVaultThumbs` di channel karena beberapa versi
+indeks bisa memakai paket yang sama. [Rincian dan batasan](IOS_BACKUP.md).
+
 ### Pulihkan dari channel di iOS 1.12.0
 
 Sambungkan bot utama dan channel lama. Buka **Pengaturan → Pulihkan indeks →

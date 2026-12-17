@@ -954,6 +954,35 @@ struct TelegramAPI {
         return try Self.decodeDocument(data)
     }
 
+    func sendThumbnailPack(_ data: Data, channel: Int64, cellular: Bool) async throws -> String {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try data.write(to: file, options: [.atomic, .completeFileProtection])
+        let upload = try prepareDocument(sourceURL: file, offset: 0, length: Int64(data.count),
+            fileName: "CloudVault-\(UUID().uuidString).cvthumb", chatId: String(channel),
+            caption: "#CloudVaultThumbs • Pratinjau terenkripsi")
+        defer { upload.cleanup() }
+        var request = documentRequest(upload)
+        request.allowsCellularAccess = cellular
+        try Task.checkCancellation()
+        let response = try await UploadSessionManager.shared.upload(
+            request: request, fromFile: upload.bodyURL, progress: { _, _ in })
+        guard let id = try Self.decodeDocument(response).document?.fileId else {
+            throw VaultError.message("Telegram tidak mengirim ID paket thumbnail.")
+        }
+        return id
+    }
+
+    func downloadThumbnailPack(_ pack: ThumbnailPack, cellular: Bool) async throws -> Data {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await downloadFile(fileId: pack.file, to: url, cellular: cellular)
+        guard try url.resourceValues(forKeys: [.fileSizeKey]).fileSize == pack.bytes else {
+            throw VaultError.message("Paket thumbnail tidak lengkap.")
+        }
+        return try Data(contentsOf: url)
+    }
+
     static func decodeDocument(_ data: Data) throws -> TelegramMessage {
         let decoded = try JSONDecoder().decode(TelegramResponse<TelegramMessage>.self, from: data)
         guard decoded.ok, let result = decoded.result else {
