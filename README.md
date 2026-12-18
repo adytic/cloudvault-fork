@@ -138,8 +138,17 @@ dibuat sendiri secara programatis.
   galeri, memindai foto dan video, lalu mengantrekan yang belum terbackup.
   Dedupe per `localIdentifier` foto, jadi item yang sudah sukses tidak
   diupload ulang. Antrean persisten dan bertahan saat app ditutup.
-  - Pilihan: upload juga foto lama yang sudah ada, atau hanya foto baru
-    sejak fitur diaktifkan.
+  - Di **Transfer → Otomatis** atau **Pengaturan → Upload otomatis**, aktifkan
+    **Hanya setelah tanggal**, pilih tanggal dan ketuk **Terapkan**. Filter
+    memakai tanggal pengambilan foto, Live Photo, dan video. Contohnya,
+    memilih 10 Desember mencakup media mulai 11 Desember pukul 00.00 di zona
+    waktu yang digunakan saat memilih. Kamu bisa mengatur tanggal sebelum
+    mengaktifkan unggahan otomatis. Tanggal pengambilan yang kosong dilewati.
+  - Filter berlaku untuk pemindaian biasa dan latar belakang. Item otomatis
+    di luar rentang yang belum mulai ditahan tanpa menghapus bagiannya.
+    Unggahan berjalan, pilihan manual, dan cadangan yang sudah selesai tetap
+    utuh. Mematikan filter melepas batas antrean dan mengembalikan pilihan
+    pemindaian sebelumnya, seluruh galeri atau sejak aktivasi pertama.
   - Toggle Wi-Fi saja dan sertakan video.
   - File asli diekspor lewat `PHAssetResourceManager`, termasuk unduhan
     dari iCloud bila foto belum ada di perangkat.

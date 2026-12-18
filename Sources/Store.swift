@@ -47,6 +47,8 @@ final class Store: ObservableObject {
     @Published var wifiOnly = true
     @Published var includeVideo = true
     @Published var backfillOld = false
+    @Published private(set) var backupDateRule: BackupDateRule?
+    private(set) var dateHeldCount = 0
     @Published var photoAuth: PHAuthorizationStatus = .notDetermined
     @Published var isProcessing = false
     @Published var isScanning = false
@@ -241,15 +243,16 @@ final class Store: ObservableObject {
 
     // MARK: Statistik penyimpanan
     var doneItems: [VaultItem] { items.filter { $0.status == .done } }
-    var queueItems: [VaultItem] { items.filter { [.waiting, .uploading, .paused].contains($0.status) } }
-    var failedItems: [VaultItem] { items.filter { $0.status == .failed } }
+    var queueItems: [VaultItem] { items.filter { [.waiting, .uploading, .paused].contains($0.status) && !heldByBackupDate($0) } }
+    var failedItems: [VaultItem] { items.filter { $0.status == .failed && !heldByBackupDate($0) } }
 
     private func refreshStats() {
-        var waiting = 0, paused = 0, done = 0, failed = 0, clear = 0
+        var waiting = 0, paused = 0, done = 0, failed = 0, clear = 0, held = 0
         var doneBytes: Int64 = 0, qBytes: Int64 = 0, fBytes: Int64 = 0
         var gCount = 0, fCount = 0
         var gBytes: Int64 = 0, fileBytes: Int64 = 0
         for item in items {
+            if heldByBackupDate(item) { held += 1; continue }
             switch item.status {
             case .waiting, .uploading:
                 waiting += 1; clear += 1; qBytes += item.fileSize
@@ -267,6 +270,7 @@ final class Store: ObservableObject {
         }
         itemById = Dictionary(items.map { ($0.id, $0) },
                               uniquingKeysWith: { first, _ in first })
+        dateHeldCount = held
         waitingCount = waiting; pausedCount = paused
         doneCount = done; failedCount = failed; queueClearCount = clear
         totalDoneBytes = doneBytes; queueBytes = qBytes; failedBytes = fBytes
@@ -305,6 +309,7 @@ final class Store: ObservableObject {
         wifiOnly = defaults.object(forKey: "wifiOnly") as? Bool ?? true
         includeVideo = defaults.object(forKey: "includeVideo") as? Bool ?? true
         backfillOld = defaults.bool(forKey: "backfillOld")
+        backupDateRule = BackupDateRule.load(from: defaults)
         gridColumns = min(6, max(2, defaults.object(forKey: "gridColumns") as? Int ?? 5))
         gridSpacing = CGFloat(defaults.object(forKey: "gridSpacing") as? Double ?? 1)
         gridLayoutMosaic = defaults.bool(forKey: "gridLayoutMosaic")
@@ -844,6 +849,30 @@ final class Store: ObservableObject {
         }
     }
 
+    func setBackupDateRule(_ rule: BackupDateRule) {
+        guard backupDateRule != rule else { return }
+        rule.save(to: defaults)
+        backupDateRule = rule
+        refreshStats()
+        BackupActivity.shared.refresh(self)
+        guard autoEnabled else { return }
+        Task {
+            await scanPhotoLibrary()
+            processQueue()
+        }
+    }
+
+    // A held item stays in the index with all its uploaded parts. Expanding
+    // the date range releases it without re-enqueuing a duplicate asset.
+    func heldByBackupDate(_ item: VaultItem) -> Bool {
+        guard let rule = backupDateRule, rule.holds(automatic: item.source == "auto", created: item.createdAt)
+        else { return false }
+        switch item.status {
+        case .waiting, .paused, .failed: return true
+        default: return false
+        }
+    }
+
     func setBackfillOld(_ value: Bool) {
         backfillOld = value
         defaults.set(value, forKey: "backfillOld")
@@ -921,7 +950,7 @@ final class Store: ObservableObject {
         } else {
             predicates.append(NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue))
         }
-        if !backfillOld, let since = autoActivatedAt {
+        if let since = BackupDateRule.scanStart(rule: backupDateRule, backfill: backfillOld, activated: autoActivatedAt) {
             predicates.append(NSPredicate(format: "creationDate >= %@", since as NSDate))
         }
         options.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
@@ -1203,7 +1232,7 @@ final class Store: ObservableObject {
 
     private func nextWaitingItem() -> VaultItem? {
         // Terbaru dulu, sesuai urutan gallery.
-        let waiting = items.filter { $0.status == .waiting }
+        let waiting = items.filter { $0.status == .waiting && !heldByBackupDate($0) }
             .sorted { $0.createdAt > $1.createdAt }
         for item in waiting {
             if activeItemTasks[item.id] != nil || BackupTransport.shared.owns(item.id) { continue }
@@ -1961,7 +1990,7 @@ final class Store: ObservableObject {
         stopRequested = false
         defaults.set(false, forKey: "uploadPaused")
         var retriedIds: [UUID] = []
-        for index in items.indices where items[index].status == .failed {
+        for index in items.indices where items[index].status == .failed && !heldByBackupDate(items[index]) {
             retryNotBefore[items[index].id] = nil
             items[index].status = .waiting
             items[index].retryCount = 0
@@ -1985,6 +2014,7 @@ final class Store: ObservableObject {
     func clearQueue(onlyFailed: Bool) async {
         guard !isClearingQueue else { return }
         let targetIds = Set(items.compactMap { item -> UUID? in
+            guard !heldByBackupDate(item) else { return nil }
             let match = onlyFailed ? item.status == .failed
                 : [.waiting, .uploading, .paused, .failed].contains(item.status)
             return match ? item.id : nil
@@ -2154,6 +2184,23 @@ final class Store: ObservableObject {
         guard !items.contains(where: { $0.localIdentifier == localIdentifier && $0.status == .done
             && $0.effectiveOrigin == origin }) else {
             statusMessage = "Item itu sudah terbackup."
+            return
+        }
+        if var queued = items.first(where: {
+            $0.localIdentifier == localIdentifier && $0.effectiveOrigin == origin && heldByBackupDate($0)
+        }) {
+            // Explicit manual selection overrides only this item's date hold.
+            queued.source = "manual"
+            queued.folderId = folderId
+            queued.status = .waiting
+            queued.retryCount = 0
+            queued.errorMessage = nil
+            individuallyPausedIds.remove(queued.id)
+            persistPausedIds()
+            retryNotBefore[queued.id] = nil
+            update(queued)
+            transfers.setPhase(itemId: queued.id, direction: .upload, phase: .waiting)
+            processQueue()
             return
         }
         guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {

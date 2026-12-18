@@ -2,6 +2,38 @@ import XCTest
 
 final class NavigationUITests: XCTestCase {
     @MainActor
+    func testBackupAfterDate() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-NavigationFixture", "-AppleLanguages", "(id)", "-AppleLocale", "id_ID"]
+        app.launch()
+        let transfer = app.tabBars.buttons["Transfer"].firstMatch
+        XCTAssertTrue(transfer.waitForExistence(timeout: 25))
+        transfer.tap()
+        let toggle = app.switches["auto.date.toggle"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 15))
+        let edit = app.buttons["auto.date.edit"].firstMatch
+        let switchPoint = CGVector(dx: 0.9, dy: 0.5)
+        if edit.exists { toggle.coordinate(withNormalizedOffset: switchPoint).tap() }
+        toggle.coordinate(withNormalizedOffset: switchPoint).tap()
+        let apply = app.buttons["auto.date.apply"].firstMatch
+        XCTAssertTrue(apply.waitForExistence(timeout: 15))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Batas tanggal cadangan"
+        shot.lifetime = .keepAlways
+        add(shot)
+        apply.tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        edit.tap()
+        let cancel = app.buttons["auto.date.cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 10))
+        cancel.tap()
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        toggle.coordinate(withNormalizedOffset: switchPoint).tap()
+        XCTAssertTrue(edit.waitForNonExistence(timeout: 10))
+    }
+
+    @MainActor
     private func openRecovery(changedKey: Bool = false, scenario: String? = nil) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()

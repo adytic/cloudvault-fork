@@ -39,8 +39,13 @@ final class BackupActivity {
             attempted = false
             return
         }
+        ids = ids.filter { id in
+            guard let item = store.item(id: id) else { return false }
+            return !store.heldByBackupDate(item)
+        }
         if running {
             for item in store.items where item.status == .uploading || item.status == .waiting {
+                if store.heldByBackupDate(item) { continue }
                 if item.source != "auto" || store.autoEnabled { ids.insert(item.id) }
             }
         }

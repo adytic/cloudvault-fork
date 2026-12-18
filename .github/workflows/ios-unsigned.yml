@@ -2,7 +2,7 @@ name: iOS unsigned IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10, ios/optional-key-1.8.11, ios/streaming-1.9.0, ios/live-photo-1.9.1, ios/info-1.9.2, ios/background-1.10.0, ios/fast-stream-1.10.1, ios/thumbnails-1.11.0, ios/import-1.11.1, ios/channel-1.12.0, ios/recovery-1.12.1, ios/owner-1.12.2, ios/thumbnail-packs-1.13.0]
+    branches: [main, ios/index-backup-ipa, ios/photos-1.8.9, ios/glass-1.8.10, ios/optional-key-1.8.11, ios/streaming-1.9.0, ios/live-photo-1.9.1, ios/info-1.9.2, ios/background-1.10.0, ios/fast-stream-1.10.1, ios/thumbnails-1.11.0, ios/import-1.11.1, ios/channel-1.12.0, ios/recovery-1.12.1, ios/owner-1.12.2, ios/thumbnail-packs-1.13.0, ios/backup-date-1.14.0]
     tags: ['ios-v*']
     paths:
       - 'Sources/**'
@@ -24,6 +24,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check automatic backup date boundaries and settings
+        run: |
+          swiftc Sources/BackupDateRule.swift Tests/BackupDateTests.swift -o "$RUNNER_TEMP/check-date"
+          "$RUNNER_TEMP/check-date"
       - name: Check automatic and manual backup keys
         run: |
           swiftc Sources/IndexCipher.swift Tests/IndexCipherTests.swift -o "$RUNNER_TEMP/check-index"

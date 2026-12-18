@@ -178,6 +178,7 @@ struct UploadStatusCard: View {
         if store.isProcessing { return "Mencadangkan" }
         if store.failedCount > 0 && store.remainingCount == 0 { return "Ada yang gagal" }
         if store.remainingCount > 0 { return "Menunggu" }
+        if store.dateHeldCount > 0 { return "Selesai sesuai filter" }
         return "Semua terbackup"
     }
 
@@ -352,7 +353,7 @@ struct TransferView: View {
                 if failed.rows.count < 50 { failed.rows.append(row) }
             }
         }
-        for item in store.items where item.status != .done {
+        for item in store.items where item.status != .done && !store.heldByBackupDate(item) {
             if let state = store.transferState(for: item, direction: .upload),
                !state.phase.isFinished {
                 add((item, state))
@@ -400,6 +401,7 @@ struct TransferView: View {
                         get: { store.autoEnabled },
                         set: { store.setAutoEnabled($0) }
                     ))
+                    BackupDateControl()
                     if store.autoEnabled && store.photoAuth == .limited {
                         Label("Izin galeri terbatas", systemImage: "exclamationmark.triangle")
                             .font(.footnote)
@@ -774,21 +776,24 @@ struct SettingsView: View {
                     set: { store.setIncludeVideo($0) }
                 ))
                 .disabled(!store.autoEnabled)
+                BackupDateControl()
                 Toggle("Wi-Fi saja", isOn: Binding(
                     get: { store.wifiOnly },
                     set: { store.setWifiOnly($0) }
                 ))
                 .disabled(!store.autoEnabled)
-                Toggle("Upload juga foto lama yang sudah ada", isOn: Binding(
-                    get: { store.backfillOld },
-                    set: { store.setBackfillOld($0) }
-                ))
-                .disabled(!store.autoEnabled)
-                Text(store.backfillOld
-                     ? "Semua foto dan video di galeri yang belum terbackup akan masuk antrean."
-                     : "Hanya foto dan video baru sejak upload otomatis diaktifkan yang masuk antrean.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                if store.backupDateRule?.enabled != true {
+                    Toggle("Upload juga foto lama yang sudah ada", isOn: Binding(
+                        get: { store.backfillOld },
+                        set: { store.setBackfillOld($0) }
+                    ))
+                    .disabled(!store.autoEnabled)
+                    Text(store.backfillOld
+                         ? "Semua foto dan video di galeri yang belum terbackup akan masuk antrean."
+                         : "Hanya foto dan video baru sejak upload otomatis diaktifkan yang masuk antrean.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 Toggle("Upload foto burst/menumpuk", isOn: Binding(
                     get: { store.burstStackingEnabled },
                     set: { store.setBurstStackingEnabled($0) }
