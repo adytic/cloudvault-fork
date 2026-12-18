@@ -291,6 +291,8 @@ private extension Store {
             }
         }
         if let clip = StreamFixture.movie {
+            // Start with a clean preference without overriding taps via the argument domain.
+            UserDefaults.standard.removeObject(forKey: "stream.showBuffer")
             var video = VaultItem(fileName: "Streaming.mp4", kind: .video, status: .done, createdAt: Date())
             video.fileSize = Int64(clip.count)
             ThumbnailImageCache.store(posters[0], for: video.id)

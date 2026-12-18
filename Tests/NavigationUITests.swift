@@ -151,7 +151,6 @@ final class NavigationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-NavigationFixture", "-AppleLanguages", "(id)", "-AppleLocale", "id_ID"]
-        app.launchArguments += ["-stream.showBuffer", "NO"]
         app.launchEnvironment["TEST_STREAM"] = MotionFixture.movie.base64EncodedString()
         app.launch()
         let cell = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Streaming.mp4")).firstMatch
