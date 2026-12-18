@@ -59,6 +59,7 @@ struct FolderContentView: View {
     @State private var sortAscending = false
     @State private var categoryFilter: String?
     @State private var starredOnly = false
+    @AppStorage(MediaLoadingStyle.key) private var loadingStyle = MediaLoadingStyle.compact
     @AppStorage("fileGridLayout") private var gridLayout = false
 
     @State private var showFileImporter = false
@@ -510,6 +511,12 @@ struct FolderContentView: View {
         return nil
     }
 
+    private func compactDownload(_ item: VaultItem) -> TransferState? {
+        guard loadingStyle == .compact, let state = activeTransfer(for: item),
+              state.direction == .download, state.phase.isActive || state.phase == .waiting else { return nil }
+        return state
+    }
+
     private func folderCard(_ folder: VaultFolder) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -584,7 +591,7 @@ struct FolderContentView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        if let transfer = activeTransfer(for: item) {
+                        if let transfer = activeTransfer(for: item), compactDownload(item) == nil {
                             ProgressView(value: min(max(transfer.fraction, 0), 1))
                                 .tint(transfer.phase == .downloadingFromICloud
                                       ? .cyan
@@ -608,7 +615,9 @@ struct FolderContentView: View {
                         }
                     }
                     Spacer()
-                    if busyItemId == item.id {
+                    if let state = compactDownload(item) {
+                        MediaLoadingRing(item: item, label: state.phase.label, fraction: state.fraction)
+                    } else if busyItemId == item.id {
                         ProgressView()
                     }
                 }
@@ -631,6 +640,12 @@ struct FolderContentView: View {
                         .aspectRatio(1, contentMode: .fit)
                         .clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(alignment: .bottomTrailing) {
+                            if let state = compactDownload(item) {
+                                MediaLoadingRing(item: item, label: state.phase.label, fraction: state.fraction)
+                                    .padding(6).allowsHitTesting(false)
+                            }
+                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -654,7 +669,7 @@ struct FolderContentView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-                if let transfer = activeTransfer(for: item) {
+                if let transfer = activeTransfer(for: item), compactDownload(item) == nil {
                     Label("\(transfer.phase.label) \(transfer.percentText)",
                           systemImage: transfer.phase.systemImage)
                         .font(.caption2.weight(.semibold))

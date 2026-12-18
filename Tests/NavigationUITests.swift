@@ -113,10 +113,45 @@ final class NavigationUITests: XCTestCase {
     }
 
     @MainActor
+    func testLivePhotoLoadingStyles() {
+        continueAfterFailure = false
+        for legacy in [false, true] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-NavigationFixture", "-SlowMediaFixture", "-AppleLanguages", "(id)",
+                                   "-AppleLocale", "id_ID", "-media.loadingStyle", legacy ? "legacy" : "compact"]
+            app.launchEnvironment["TEST_MOTION"] = MotionFixture.movie.base64EncodedString()
+            app.launch()
+            let cell = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Pemulihan.jpg")).firstMatch
+            XCTAssertTrue(cell.waitForExistence(timeout: 18))
+            cell.tap()
+            let ring = app.buttons["media.loading.download"].firstMatch
+            let cancel = app.buttons["Batal unduh"].firstMatch
+            if legacy {
+                XCTAssertTrue(cancel.waitForExistence(timeout: 12))
+                XCTAssertFalse(ring.exists)
+            } else {
+                XCTAssertTrue(ring.waitForExistence(timeout: 12))
+                XCTAssertFalse(cancel.exists)
+            }
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = legacy ? "Unduhan Legacy" : "Unduhan Ringkas"
+            shot.lifetime = .keepAlways
+            add(shot)
+            if !legacy { ring.tap() }
+            XCTAssertTrue(cancel.waitForExistence(timeout: 8))
+            cancel.tap()
+            XCTAssertTrue(cancel.waitForNonExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Muat dari Telegram"].firstMatch.waitForExistence(timeout: 10))
+            app.terminate()
+        }
+    }
+
+    @MainActor
     func testStreamingBufferVisibility() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-NavigationFixture", "-AppleLanguages", "(id)", "-AppleLocale", "id_ID"]
+        app.launchArguments += ["-stream.showBuffer", "NO"]
         app.launchEnvironment["TEST_STREAM"] = MotionFixture.movie.base64EncodedString()
         app.launch()
         let cell = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Streaming.mp4")).firstMatch
@@ -128,6 +163,8 @@ final class NavigationUITests: XCTestCase {
         let toggle = app.buttons["stream.buffer.toggle"].firstMatch
         let panel = app.descendants(matching: .any)["stream.buffer.status"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+        XCTAssertFalse(panel.exists)
+        toggle.tap()
         XCTAssertTrue(panel.waitForExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["0:02"].firstMatch.waitForExistence(timeout: 15))
         let shot = XCTAttachment(screenshot: app.screenshot())

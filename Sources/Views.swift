@@ -772,6 +772,7 @@ struct SettingsView: View {
             }
 
             BackgroundSettings()
+            MediaLoadingSettings()
             PhotoSettingsSection()
             VideoSettingsSection()
             Section("Upload otomatis") {
@@ -1006,7 +1007,9 @@ struct SettingsView: View {
 
 private struct VideoSettingsSection: View {
     @AppStorage("stream.enabled") private var streaming = true
-    @AppStorage("stream.showBuffer") private var showBuffer = true
+    @AppStorage(MediaLoadingStyle.key) private var loadingStyle = MediaLoadingStyle.compact
+    @AppStorage("stream.showBuffer") private var bufferPreference: Bool?
+    private var showBuffer: Bool { bufferPreference ?? (loadingStyle == .legacy) }
     @AppStorage("stream.prefetch") private var prefetch = 2
     @AppStorage("stream.cache") private var cacheMB = 250
     @AppStorage("stream.resume") private var resume = true
@@ -1015,7 +1018,9 @@ private struct VideoSettingsSection: View {
         Section {
             Toggle("Streaming video", isOn: $streaming)
             if streaming {
-                Toggle("Tampilkan info buffer", isOn: $showBuffer)
+                Toggle("Tampilkan info buffer", isOn: Binding(
+                    get: { showBuffer }, set: { bufferPreference = $0 }
+                ))
                 Picker("Muat lebih awal", selection: $prefetch) {
                     Text("Nonaktif").tag(0)
                     Text("1 bagian").tag(1)

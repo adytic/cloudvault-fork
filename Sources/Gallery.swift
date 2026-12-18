@@ -322,6 +322,7 @@ struct GalleryTab: View {
 private struct GalleryView: View {
     @EnvironmentObject var store: Store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(MediaLoadingStyle.key) private var loadingStyle = MediaLoadingStyle.compact
     let page: VaultTab
     @Binding var tab: VaultTab
     @Binding var destination: PhotoGroup?
@@ -993,7 +994,10 @@ private struct GalleryView: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if let transfer = activeTransfer(for: item) {
+            if let transfer = activeTransfer(for: item), transfer.direction == .download, loadingStyle == .compact {
+                MediaLoadingRing(item: item, label: transfer.phase.label, fraction: transfer.fraction, diameter: 20)
+                    .padding(4).allowsHitTesting(false)
+            } else if let transfer = activeTransfer(for: item) {
                 HStack(spacing: 3) {
                     Image(systemName: transfer.phase.systemImage)
                     Text(transfer.phase == .downloadingFromICloud
@@ -1148,7 +1152,12 @@ struct ViewerPage: View {
     @State private var isBusy = false
     // Kemajuan unduhan iCloud saat memuat aset lokal, nil bila tidak
     // ada unduhan iCloud yang dilaporkan sistem.
-    @State private var iCloudProgress: Double?
+    @State private var stillProgress: Double?
+    @State private var motionProgress: Double?
+    @State private var requestingStill = false
+    @State private var requestingMotion = false
+    @State private var showDownloadDetails = false
+    private var iCloudProgress: Double? { motionProgress ?? stillProgress }
     @State private var message: String?
     @State private var showDeleteConfirm = false
     @State private var showInfo = false
@@ -1163,7 +1172,9 @@ struct ViewerPage: View {
     @State private var photoGeneration = UUID()
     @AppStorage("gallery.autoPhotos") private var autoPhotos = true
     @AppStorage("stream.enabled") private var streaming = true
-    @AppStorage("stream.showBuffer") private var showBuffer = true
+    @AppStorage(MediaLoadingStyle.key) private var loadingStyle = MediaLoadingStyle.compact
+    @AppStorage("stream.showBuffer") private var bufferPreference: Bool?
+    private var showBuffer: Bool { bufferPreference ?? (loadingStyle == .legacy) }
     @AppStorage("stream.prefetch") private var prefetch = 2
     @AppStorage("stream.cache") private var cacheMB = 250
     @AppStorage("stream.resume") private var resume = true
@@ -1209,7 +1220,7 @@ struct ViewerPage: View {
                         if videoMonitor.stream != nil {
                             if showBuffer {
                                 bufferStatus.padding(.bottom, 6)
-                            } else if videoMonitor.buffering {
+                            } else if loadingStyle == .legacy && videoMonitor.buffering {
                                 ProgressView().controlSize(.small).tint(.white).padding(.bottom, 6)
                             }
                             Button {
@@ -1230,6 +1241,9 @@ struct ViewerPage: View {
                         .padding(.bottom, 12)
                 }
             }
+            if loadingStyle == .compact, currentId == item.id {
+                compactLoading
+            }
             // Transport tengah melayang di tengah layar, di atas media,
             // agar tidak menumpuk toolbar bawah atau scrubber.
             if controlsVisible, let player {
@@ -1243,6 +1257,9 @@ struct ViewerPage: View {
         }
         .onChange(of: currentId) { _, id in
             if id != item.id { leavePage() }
+        }
+        .onChange(of: isDownloading) { _, active in
+            if !active { showDownloadDetails = false }
         }
         .onAppear { visiblePage = true }
         .onDisappear { visiblePage = false; leavePage() }
@@ -1293,11 +1310,14 @@ struct ViewerPage: View {
             if let player {
                 PlayerLayerView(player: player)
                     .overlay {
-                        if videoMonitor.buffering, videoMonitor.stream == nil {
+                        if loadingStyle == .legacy, videoMonitor.buffering, videoMonitor.stream == nil {
                             ProgressView("Memuat video…").tint(.white).foregroundStyle(.white)
                                 .offset(y: -100).allowsHitTesting(false)
                         }
                     }
+            } else if loadingStyle == .compact && (isDownloading || isBusy) {
+                ThumbnailView(item: liveItem, contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 16) {
                     ThumbnailView(item: liveItem, contentMode: .fit)
@@ -1331,8 +1351,10 @@ struct ViewerPage: View {
                                 .foregroundStyle(.white.opacity(0.7))
                         }
                     }
-                    transferProgressView
-                    iCloudProgressView
+                    if loadingStyle == .legacy || downloadState?.phase == .failed {
+                        transferProgressView
+                        iCloudProgressView
+                    }
                 }
                 .padding()
             }
@@ -1382,6 +1404,66 @@ struct ViewerPage: View {
             .padding()
         }
     }
+
+    private var fittedMediaSize: CGSize {
+        if let size = player?.currentItem?.presentationSize, size.width > 0, size.height > 0 { return size }
+        if let image { return image.size }
+        if let width = liveItem.metadata?.pixelWidth, let height = liveItem.metadata?.pixelHeight,
+           width > 0, height > 0 { return CGSize(width: width, height: height) }
+        return ThumbnailImageCache.image(for: item.id)?.size ?? .zero
+    }
+
+    private var loadingClearance: CGFloat {
+        guard controlsVisible else { return 0 }
+        if player == nil { return 66 }
+        if videoMonitor.stream == nil { return 116 }
+        return showBuffer ? 208 : 160
+    }
+
+    @ViewBuilder
+    private var compactLoading: some View {
+        if isDownloading, let state = downloadState {
+            MediaCorner(mediaSize: fittedMediaSize, reservedBottom: loadingClearance) {
+                Button {
+                    showDownloadDetails = true
+                } label: {
+                    MediaLoadingRing(item: liveItem, label: state.phase.label, fraction: state.fraction)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(state.phase.label))
+                .accessibilityValue(Text(state.percentText))
+                .accessibilityHint("Tampilkan progres dan tombol batal unduh")
+                .accessibilityIdentifier("media.loading.download")
+                .popover(isPresented: $showDownloadDetails) {
+                    transferProgressView
+                        .padding(16)
+                        .frame(width: 264)
+                        .background(.black.opacity(0.92))
+                        .presentationCompactAdaptation(.popover)
+                }
+            }
+        } else if player != nil && videoMonitor.buffering {
+            if videoMonitor.stream == nil || !controlsVisible || !showBuffer {
+                let goal = videoMonitor.bufferGoal
+                MediaCorner(mediaSize: fittedMediaSize, reservedBottom: loadingClearance) {
+                    MediaLoadingRing(item: liveItem, label: "Memuat video",
+                                     fraction: goal > 0 ? videoMonitor.ahead / goal : nil)
+                        .accessibilityIdentifier("media.loading.buffer")
+                }
+                .allowsHitTesting(false)
+            }
+        } else if isBusy || requestingStill || requestingMotion {
+            MediaCorner(mediaSize: fittedMediaSize, reservedBottom: loadingClearance) {
+                MediaLoadingRing(item: liveItem,
+                                 label: iCloudProgress != nil ? "Mengunduh dari iCloud" : "Menyiapkan media",
+                                 fraction: iCloudProgress)
+                    .accessibilityIdentifier("media.loading.prepare")
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
 
     @ViewBuilder
     private var iCloudProgressView: some View {
@@ -1573,7 +1655,7 @@ struct ViewerPage: View {
             Spacer()
             if videoMonitor.stream != nil {
                 Button {
-                    showBuffer.toggle()
+                    bufferPreference = !showBuffer
                 } label: {
                     Image(systemName: "waveform")
                         .font(.subheadline.weight(.semibold))
@@ -2071,10 +2153,14 @@ struct ViewerPage: View {
         photoGeneration = UUID()
         for id in requestedPhotoIDs { PHImageManager.default().cancelImageRequest(id) }
         requestedPhotoIDs.removeAll()
-        iCloudProgress = nil
+        stillProgress = nil
+        motionProgress = nil
+        requestingStill = false
+        requestingMotion = false
     }
 
     private func leavePage() {
+        showDownloadDetails = false
         stopStream()
         if item.kind == .photo {
             stopPhotoRequests()
@@ -2125,15 +2211,16 @@ struct ViewerPage: View {
         if let localId = liveItem.localIdentifier,
            let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil).firstObject {
             if liveItem.isLivePhoto {
+                requestingMotion = true
                 let liveOptions = PHLivePhotoRequestOptions()
                 liveOptions.isNetworkAccessAllowed = true
                 liveOptions.deliveryMode = .highQualityFormat
                 liveOptions.progressHandler = { fraction, _, _, _ in
                     Task { @MainActor in
                         guard generation == photoGeneration, currentId == item.id else { return }
-                        if fraction > 0, fraction < 1 {
+                        if requestingMotion, fraction > 0, fraction < 1 {
                             mediaSource = .cloud
-                            iCloudProgress = fraction
+                            motionProgress = fraction
                         }
                     }
                 }
@@ -2145,12 +2232,14 @@ struct ViewerPage: View {
                 ) { result, _ in
                     Task { @MainActor in
                         guard generation == photoGeneration, currentId == item.id else { return }
-                        iCloudProgress = nil
+                        requestingMotion = false
+                        motionProgress = nil
                         if let result { livePhoto = result }
                     }
                 }
                 requestedPhotoIDs.append(liveID)
             }
+            requestingStill = true
             let options = PHImageRequestOptions()
             options.isNetworkAccessAllowed = true
             options.deliveryMode = .highQualityFormat
@@ -2159,9 +2248,9 @@ struct ViewerPage: View {
             options.progressHandler = { fraction, _, _, _ in
                 Task { @MainActor in
                     guard generation == photoGeneration, currentId == item.id else { return }
-                    if fraction > 0, fraction < 1 {
+                    if requestingStill, fraction > 0, fraction < 1 {
                         mediaSource = .cloud
-                        iCloudProgress = fraction
+                        stillProgress = fraction
                     }
                 }
             }
@@ -2173,7 +2262,8 @@ struct ViewerPage: View {
             ) { result, _ in
                 Task { @MainActor in
                     guard generation == photoGeneration, currentId == item.id else { return }
-                    if !liveItem.isLivePhoto { iCloudProgress = nil }
+                    requestingStill = false
+                    stillProgress = nil
                     if let result {
                         image = result
                     }
@@ -2216,7 +2306,7 @@ struct ViewerPage: View {
     @ViewBuilder
     private var photoStatus: some View {
         if liveItem.kind == .photo, player == nil {
-            if isDownloading {
+            if isDownloading && loadingStyle == .legacy {
                 transferProgressView
                     .padding(12).background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 16))
             } else if let photoIssue {
@@ -2230,11 +2320,11 @@ struct ViewerPage: View {
                 }
                 .foregroundStyle(.white).padding(12)
                 .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 16))
-            } else if isBusy {
+            } else if loadingStyle == .legacy && isBusy {
                 ProgressView().tint(.white).padding(12).background(.black.opacity(0.6), in: Circle())
-            } else if iCloudProgress != nil {
+            } else if loadingStyle == .legacy && iCloudProgress != nil {
                 iCloudProgressView.padding(12).background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 16))
-            } else if motionURL != nil, livePhoto == nil, !showStillOnly {
+            } else if !isBusy, !isDownloading, motionURL != nil, livePhoto == nil, !showStillOnly {
                 Button {
                     Task { await playLivePhoto() }
                 } label: {
@@ -2464,6 +2554,7 @@ struct ViewerPage: View {
                 shareURLs.append(paired)
             }
         } catch {
+            guard !(error is CancellationError) else { return }
             if let name = liveItem.thumbnailName {
                 shareURLs = [LocalFiles.thumbsDir.appendingPathComponent(name)]
                 message = "File asli tidak bisa diunduh, yang dibagikan adalah thumbnail."

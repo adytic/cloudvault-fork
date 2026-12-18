@@ -2998,6 +2998,11 @@ final class Store: ObservableObject {
                               displayOffset: Int = 0) async throws {
         #if DEBUG && targetEnvironment(simulator)
         if let bytes = fixtureDocuments[part.telegramFileId] {
+            if ProcessInfo.processInfo.arguments.contains("-SlowMediaFixture") {
+                transfers.setPhase(itemId: item.id, direction: .download,
+                                   phase: .downloadingFromTelegram, fraction: 0.42)
+                try await Task.sleep(nanoseconds: 60_000_000_000)
+            }
             try bytes.write(to: partCacheURL(itemId: item.id, index: part.index + keyOffset), options: .atomic)
             return
         }

@@ -54,6 +54,19 @@ sedang diproses. Angka terakhir bisa tertunda selama aplikasi ditangguhkan.
 Nama file dan gambar tidak ditampilkan. Saat menandatangani IPA, pertahankan
 dan tanda tangani kedua ekstensi, CloudVaultShare dan BackupWidget.
 
+### Indikator pemuatan media di iOS 1.15.0
+
+Di **Pengaturan → Tampilan media → Indikator pemuatan**, pilih **Ringkas**
+(bawaan) atau **Legacy**. Ringkas menampilkan cincin kecil saat foto, Live
+Photo, atau video dimuat. Cincin berputar saat progres belum tersedia dan
+terisi saat persentase diketahui. Ketuk cincin unduhan di penampil untuk
+melihat rincian dan **Batal unduh**. Legacy menampilkan panel lama langsung.
+Galeri dan File mengikuti gaya unduhan ini. Tab Transfer tetap terperinci.
+
+Saat streaming, ikon gelombang mengatur panel buffer secara terpisah.
+Pilihan eksplisit yang tersimpan tetap berlaku. Tanpa pilihan sebelumnya,
+Ringkas menyembunyikan panel dan Legacy menampilkannya.
+
 ### Pemutaran cepat di iOS 1.10.1
 
 Ketuk ikon gelombang di sebelah Telegram atau buka **Pengaturan → Pemutaran video
