@@ -48,7 +48,15 @@ final class Store: ObservableObject {
     @Published var includeVideo = true
     @Published var backfillOld = false
     @Published private(set) var backupDateRule: BackupDateRule?
-    private(set) var dateHeldCount = 0
+    private(set) var filterHeldCount = 0
+    private var unknownCaptureDates = Set<UUID>()
+    private var countTask: Task<Void, Never>?
+    @Published private var skippedOutsideQueue: Set<String>?
+    var backupFilter: BackupFilter { BackupFilter(rule: backupDateRule, includeVideo: includeVideo) }
+    var skippedMediaCount: Int? {
+        guard autoEnabled, backupFilter.active, let skippedOutsideQueue else { return nil }
+        return skippedOutsideQueue.count + filterHeldCount
+    }
     @Published var photoAuth: PHAuthorizationStatus = .notDetermined
     @Published var isProcessing = false
     @Published var isScanning = false
@@ -243,8 +251,8 @@ final class Store: ObservableObject {
 
     // MARK: Statistik penyimpanan
     var doneItems: [VaultItem] { items.filter { $0.status == .done } }
-    var queueItems: [VaultItem] { items.filter { [.waiting, .uploading, .paused].contains($0.status) && !heldByBackupDate($0) } }
-    var failedItems: [VaultItem] { items.filter { $0.status == .failed && !heldByBackupDate($0) } }
+    var queueItems: [VaultItem] { items.filter { [.waiting, .uploading, .paused].contains($0.status) && !heldByBackupFilter($0) } }
+    var failedItems: [VaultItem] { items.filter { $0.status == .failed && !heldByBackupFilter($0) } }
 
     private func refreshStats() {
         var waiting = 0, paused = 0, done = 0, failed = 0, clear = 0, held = 0
@@ -252,7 +260,7 @@ final class Store: ObservableObject {
         var gCount = 0, fCount = 0
         var gBytes: Int64 = 0, fileBytes: Int64 = 0
         for item in items {
-            if heldByBackupDate(item) { held += 1; continue }
+            if heldByBackupFilter(item) { held += 1; continue }
             switch item.status {
             case .waiting, .uploading:
                 waiting += 1; clear += 1; qBytes += item.fileSize
@@ -270,7 +278,7 @@ final class Store: ObservableObject {
         }
         itemById = Dictionary(items.map { ($0.id, $0) },
                               uniquingKeysWith: { first, _ in first })
-        dateHeldCount = held
+        filterHeldCount = held
         waitingCount = waiting; pausedCount = paused
         doneCount = done; failedCount = failed; queueClearCount = clear
         totalDoneBytes = doneBytes; queueBytes = qBytes; failedBytes = fBytes
@@ -816,6 +824,7 @@ final class Store: ObservableObject {
     // MARK: Pengaturan auto-upload
 
     func setAutoEnabled(_ enabled: Bool) {
+        resetSkippedCount()
         autoEnabled = enabled
         defaults.set(enabled, forKey: "autoEnabled")
         if enabled {
@@ -844,15 +853,18 @@ final class Store: ObservableObject {
     func setIncludeVideo(_ value: Bool) {
         includeVideo = value
         defaults.set(value, forKey: "includeVideo")
-        if value && autoEnabled {
-            Task { await scanPhotoLibrary(); processQueue() }
-        }
+        filtersChanged()
     }
 
     func setBackupDateRule(_ rule: BackupDateRule) {
         guard backupDateRule != rule else { return }
         rule.save(to: defaults)
         backupDateRule = rule
+        filtersChanged()
+    }
+
+    private func filtersChanged() {
+        resetSkippedCount()
         refreshStats()
         BackupActivity.shared.refresh(self)
         guard autoEnabled else { return }
@@ -864,12 +876,121 @@ final class Store: ObservableObject {
 
     // A held item stays in the index with all its uploaded parts. Expanding
     // the date range releases it without re-enqueuing a duplicate asset.
-    func heldByBackupDate(_ item: VaultItem) -> Bool {
-        guard let rule = backupDateRule, rule.holds(automatic: item.source == "auto", created: item.createdAt)
-        else { return false }
-        switch item.status {
-        case .waiting, .paused, .failed: return true
-        default: return false
+    private func pendingAutomatic(_ item: VaultItem) -> Bool {
+        item.source == "auto" && (item.status == .waiting || item.status == .paused || item.status == .failed)
+    }
+
+    func heldByBackupFilter(_ item: VaultItem) -> Bool {
+        pendingAutomatic(item) && backupFilter.excludes(video: item.kind == .video,
+            created: unknownCaptureDates.contains(item.id) ? nil : item.createdAt)
+    }
+
+    // Refresh known assets independently of the date predicate. Edits in Photos
+    // can move a queued asset across the boundary in either direction.
+    private func refreshPendingDates() {
+        let pending = items.indices.filter { pendingAutomatic(items[$0]) && items[$0].localIdentifier != nil }
+        guard !pending.isEmpty else { unknownCaptureDates.removeAll(); return }
+        let ids = pending.compactMap { items[$0].localIdentifier }
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var dates = [String: Date]()
+        var undated = Set<String>()
+        assets.enumerateObjects { asset, _, _ in
+            if let date = asset.creationDate { dates[asset.localIdentifier] = date }
+            else { undated.insert(asset.localIdentifier) }
+        }
+        applyPendingDates(pending, dates: dates, undated: undated)
+    }
+
+    private func applyPendingDates(_ pending: [Int], dates: [String: Date], undated: Set<String>, persist: Bool = true) {
+        var next = items
+        var changed = false
+        var missing = Set<UUID>()
+        for i in pending {
+            guard let id = next[i].localIdentifier else { continue }
+            if undated.contains(id) { missing.insert(next[i].id) }
+            guard let date = dates[id], date != next[i].createdAt else { continue }
+            next[i].createdAt = date
+            next[i].metadata?.captureDate = date
+            changed = true
+        }
+        unknownCaptureDates = missing
+        if changed {
+            items = next
+            if persist { saveIndex() }
+        } else {
+            refreshStats()
+        }
+    }
+
+    #if DEBUG
+    // Run on the empty simulator fixture only, without writing a vault index.
+    func checkBackupFilterFixture() {
+        precondition(items.isEmpty && !isConnected)
+        let previous = (includeVideo, backupDateRule, autoEnabled)
+        let rule = BackupDateRule(after: Date())
+        includeVideo = false
+        backupDateRule = rule
+        autoEnabled = true
+        let video = VaultItem(localIdentifier: "v", fileName: "v.mov", kind: .video, createdAt: rule.day, source: "auto")
+        var photo = VaultItem(localIdentifier: "p", fileName: "p.jpg", kind: .photo, createdAt: rule.day, source: "auto")
+        var manual = video
+        manual.id = UUID()
+        manual.localIdentifier = "m"
+        manual.source = "manual"
+        items = [video, photo, manual]
+        skippedOutsideQueue = ["outside"]
+        precondition(skippedMediaCount == 3 && queueItems.map { $0.id } == [manual.id])
+        applyPendingDates([0, 1], dates: ["v": rule.start, "p": rule.start], undated: [], persist: false)
+        precondition(filterHeldCount == 1 && waitingCount == 2 && items[1].createdAt == rule.start)
+        applyPendingDates([0, 1], dates: ["p": rule.day], undated: [], persist: false)
+        precondition(filterHeldCount == 2 && waitingCount == 1)
+        backupDateRule = nil
+        refreshStats()
+        precondition(filterHeldCount == 1 && heldByBackupFilter(items[0]))
+        photo.status = .done
+        precondition(!heldByBackupFilter(photo))
+        items = []
+        skippedOutsideQueue = nil
+        (includeVideo, backupDateRule, autoEnabled) = previous
+    }
+    #endif
+
+    private func resetSkippedCount() {
+        countTask?.cancel()
+        countTask = nil
+        skippedOutsideQueue = nil
+    }
+
+    // Count unique Photos identifiers off the main thread, without exporting
+    // originals. Queue entries are counted separately as their status changes.
+    private func countSkippedMedia() {
+        countTask?.cancel()
+        let filter = backupFilter
+        guard filter.active else { skippedOutsideQueue = nil; return }
+        countTask = Task { [weak self] in
+            let worker = Task.detached(priority: .utility) { () -> Set<String> in
+                let options = PHFetchOptions()
+                options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d",
+                    PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+                let assets = PHAsset.fetchAssets(with: options)
+                var ids = Set<String>()
+                assets.enumerateObjects { asset, _, stop in
+                    if Task.isCancelled { stop.pointee = true; return }
+                    if filter.excludes(video: asset.mediaType == .video, created: asset.creationDate) {
+                        ids.insert(asset.localIdentifier)
+                    }
+                }
+                return ids
+            }
+            var ids = await withTaskCancellationHandler(operation: { await worker.value },
+                                                        onCancel: { worker.cancel() })
+            guard !Task.isCancelled, let self, self.autoEnabled, self.backupFilter == filter else { return }
+            for item in self.items where item.isGalleryOrigin {
+                if let id = item.localIdentifier { ids.remove(id) }
+            }
+            ids.subtract(self.defaults.stringArray(forKey: self.exclusionsKey) ?? [])
+            ids.subtract(self.sessionExcludedLocalIds)
+            self.skippedOutsideQueue = ids
         }
     }
 
@@ -936,8 +1057,10 @@ final class Store: ObservableObject {
         guard autoEnabled, isConnected, !isScanning, !indexLoadFailed,
               UIApplication.shared.isProtectedDataAvailable else { return }
         refreshPhotoAuth()
-        guard photoAuth == .authorized || photoAuth == .limited else { return }
+        guard photoAuth == .authorized || photoAuth == .limited else { resetSkippedCount(); return }
         isScanning = true
+        refreshPendingDates()
+        countSkippedMedia()
         defer { isScanning = false }
 
         let options = PHFetchOptions()
@@ -1232,7 +1355,7 @@ final class Store: ObservableObject {
 
     private func nextWaitingItem() -> VaultItem? {
         // Terbaru dulu, sesuai urutan gallery.
-        let waiting = items.filter { $0.status == .waiting && !heldByBackupDate($0) }
+        let waiting = items.filter { $0.status == .waiting && !heldByBackupFilter($0) }
             .sorted { $0.createdAt > $1.createdAt }
         for item in waiting {
             if activeItemTasks[item.id] != nil || BackupTransport.shared.owns(item.id) { continue }
@@ -1521,6 +1644,22 @@ final class Store: ObservableObject {
             if let localId = item.localIdentifier,
                let found = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil).firstObject {
                 asset = found
+                // A launch or network callback may schedule before the next scan.
+                if item.source == "auto" {
+                    if let date = found.creationDate {
+                        unknownCaptureDates.remove(item.id)
+                        item.createdAt = date
+                        item.metadata?.captureDate = date
+                    } else {
+                        unknownCaptureDates.insert(item.id)
+                    }
+                    if backupFilter.excludes(video: item.kind == .video, created: found.creationDate) {
+                        item.status = .waiting
+                        update(item)
+                        transfers.setPhase(itemId: item.id, direction: .upload, phase: .waiting)
+                        return
+                    }
+                }
                 // Live Photo: ekspor foto still dan video pasangannya.
                 // Item lama yang belum punya komponen pasangan dilengkapi
                 // di sini dari asetnya.
@@ -1990,7 +2129,7 @@ final class Store: ObservableObject {
         stopRequested = false
         defaults.set(false, forKey: "uploadPaused")
         var retriedIds: [UUID] = []
-        for index in items.indices where items[index].status == .failed && !heldByBackupDate(items[index]) {
+        for index in items.indices where items[index].status == .failed && !heldByBackupFilter(items[index]) {
             retryNotBefore[items[index].id] = nil
             items[index].status = .waiting
             items[index].retryCount = 0
@@ -2014,7 +2153,7 @@ final class Store: ObservableObject {
     func clearQueue(onlyFailed: Bool) async {
         guard !isClearingQueue else { return }
         let targetIds = Set(items.compactMap { item -> UUID? in
-            guard !heldByBackupDate(item) else { return nil }
+            guard !heldByBackupFilter(item) else { return nil }
             let match = onlyFailed ? item.status == .failed
                 : [.waiting, .uploading, .paused, .failed].contains(item.status)
             return match ? item.id : nil
@@ -2187,7 +2326,7 @@ final class Store: ObservableObject {
             return
         }
         if var queued = items.first(where: {
-            $0.localIdentifier == localIdentifier && $0.effectiveOrigin == origin && heldByBackupDate($0)
+            $0.localIdentifier == localIdentifier && $0.effectiveOrigin == origin && heldByBackupFilter($0)
         }) {
             // Explicit manual selection overrides only this item's date hold.
             queued.source = "manual"
@@ -2226,6 +2365,7 @@ final class Store: ObservableObject {
         item.burstKey = asset.burstIdentifier
         item.folderId = folderId
         item.origin = origin
+        if origin == "gallery" { skippedOutsideQueue?.remove(localIdentifier) }
         items.append(item)
         transfers.begin(itemId: item.id, direction: .upload, phase: .waiting,
                         totalBytes: item.fileSize)

@@ -5,7 +5,7 @@ final class NavigationUITests: XCTestCase {
     func testBackupAfterDate() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-NavigationFixture", "-AppleLanguages", "(id)", "-AppleLocale", "id_ID"]
+        app.launchArguments = ["-NavigationFixture", "-FilterFixture", "-AppleLanguages", "(id)", "-AppleLocale", "id_ID"]
         app.launch()
         let transfer = app.tabBars.buttons["Transfer"].firstMatch
         XCTAssertTrue(transfer.waitForExistence(timeout: 25))
@@ -24,6 +24,7 @@ final class NavigationUITests: XCTestCase {
         add(shot)
         apply.tap()
         XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Filter tersimpan"].firstMatch.waitForExistence(timeout: 10))
         edit.tap()
         let cancel = app.buttons["auto.date.cancel"].firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 10))

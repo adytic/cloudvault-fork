@@ -178,7 +178,12 @@ struct UploadStatusCard: View {
         if store.isProcessing { return "Mencadangkan" }
         if store.failedCount > 0 && store.remainingCount == 0 { return "Ada yang gagal" }
         if store.remainingCount > 0 { return "Menunggu" }
-        if store.dateHeldCount > 0 { return "Selesai sesuai filter" }
+        if store.isScanning { return "Memindai galeri" }
+        if store.backupFilter.active {
+            if !store.autoEnabled { return "Filter tersimpan" }
+            if store.photoAuth == .denied || store.photoAuth == .restricted { return "Akses galeri dibatasi" }
+            return store.skippedMediaCount == nil ? "Filter aktif" : "Selesai sesuai filter"
+        }
         return "Semua terbackup"
     }
 
@@ -191,6 +196,9 @@ struct UploadStatusCard: View {
         }
         if store.failedCount > 0 {
             parts.append("\(store.failedCount) gagal")
+        }
+        if let count = store.skippedMediaCount, count > 0 {
+            parts.append("\(count) dilewati")
         }
         if store.activeDownloadCount > 0 {
             parts.append("\(store.activeDownloadCount) unduhan")
@@ -229,7 +237,7 @@ struct UploadStatusCard: View {
                     Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
 
                 Spacer()
@@ -353,7 +361,7 @@ struct TransferView: View {
                 if failed.rows.count < 50 { failed.rows.append(row) }
             }
         }
-        for item in store.items where item.status != .done && !store.heldByBackupDate(item) {
+        for item in store.items where item.status != .done && !store.heldByBackupFilter(item) {
             if let state = store.transferState(for: item, direction: .upload),
                !state.phase.isFinished {
                 add((item, state))
@@ -775,7 +783,6 @@ struct SettingsView: View {
                     get: { store.includeVideo },
                     set: { store.setIncludeVideo($0) }
                 ))
-                .disabled(!store.autoEnabled)
                 BackupDateControl()
                 Toggle("Wi-Fi saja", isOn: Binding(
                     get: { store.wifiOnly },

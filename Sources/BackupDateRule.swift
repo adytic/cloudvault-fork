@@ -36,3 +36,23 @@ struct BackupDateRule: Codable, Equatable {
         enabled && automatic && created < start
     }
 }
+
+/// A queue hold is reversible. The first-activation date only limits discovery.
+struct BackupFilter: Equatable {
+    let start: Date?
+    let includeVideo: Bool
+
+    init(rule: BackupDateRule?, includeVideo: Bool) {
+        start = rule?.enabled == true ? rule?.start : nil
+        self.includeVideo = includeVideo
+    }
+
+    var active: Bool { start != nil || !includeVideo }
+
+    func excludes(video: Bool, created: Date?) -> Bool {
+        if video && !includeVideo { return true }
+        guard let start else { return false }
+        guard let created else { return true }
+        return created < start
+    }
+}

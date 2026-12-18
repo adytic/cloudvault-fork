@@ -230,6 +230,9 @@ final class StreamFixture: URLProtocol {
 private extension Store {
     func loadNavigationFixture() {
         guard !isConnected, items.isEmpty, token == nil else { return }
+        if ProcessInfo.processInfo.arguments.contains("-FilterFixture") {
+            checkBackupFilterFixture()
+        }
         if ProcessInfo.processInfo.arguments.contains("-RecoveryFixture") {
             let picker = DocumentPicker.makePicker(backupOnly: true)
             precondition(!picker.allowsMultipleSelection)

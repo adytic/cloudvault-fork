@@ -149,6 +149,12 @@ dibuat sendiri secara programatis.
     Unggahan berjalan, pilihan manual, dan cadangan yang sudah selesai tetap
     utuh. Mematikan filter melepas batas antrean dan mengembalikan pilihan
     pemindaian sebelumnya, seluruh galeri atau sejak aktivasi pertama.
+  - Transfer menampilkan jumlah media yang dilewati oleh filter tanggal
+    atau video dari galeri yang dapat diakses. Satu media dihitung sekali,
+    termasuk yang tertahan di antrean. Item selesai dan pilihan manual
+    dikecualikan. Tanggal antrean otomatis diperbarui dari Apple Photos saat
+    dipindai dan diperiksa kembali sebelum ekspor. Mematikan Sertakan video
+    menahan video otomatis yang belum dimulai, tanpa memisahkan Live Photo.
   - Toggle Wi-Fi saja dan sertakan video.
   - File asli diekspor lewat `PHAssetResourceManager`, termasuk unduhan
     dari iCloud bila foto belum ada di perangkat.

@@ -48,15 +48,29 @@ struct BackupDateControl: View {
             .accessibilityIdentifier("auto.date.edit")
             VStack(alignment: .leading, spacing: 4) {
                 Text("Mulai \(formatted(rule.start, in: rule.timeZone)) pukul 00.00, sesuai tanggal pengambilan.")
-                if store.dateHeldCount > 0 {
-                    Text("\(store.dateHeldCount) item antrean ditahan oleh filter tanggal.")
-                }
                 if store.backfillOld {
                     Text("Jika filter dimatikan, seluruh galeri akan dipindai kembali.")
                 }
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
+        }
+        if let count = store.skippedMediaCount {
+            VStack(alignment: .leading, spacing: 4) {
+                Label("\(count) media dilewati", systemImage: "line.3.horizontal.decrease.circle")
+                    .font(.subheadline.weight(.semibold))
+                Text("Dihitung dari galeri yang dapat diakses berdasarkan filter tanggal atau video. Media yang sudah dicadangkan tidak dihitung.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if store.filterHeldCount > 0 {
+                    Text("Termasuk \(store.filterHeldCount) item yang ditahan di antrean.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("auto.filter.skipped")
+        } else if store.filterHeldCount > 0 {
+            Text("\(store.filterHeldCount) item antrean ditahan oleh filter.")
+                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 
