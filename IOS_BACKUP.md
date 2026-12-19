@@ -1,5 +1,28 @@
 # Cadangan indeks iOS dan IPA unsigned
 
+## Pulihkan tanpa mengetik kunci di iOS 1.16.0
+
+Buka **Pengaturan → Pulihkan indeks → Pulihkan dari channel**. CloudVault
+memeriksa hingga tujuh dokumen dari sematan dan riwayat unggahan yang tercatat
+sejak versi ini untuk bot utama dan channel aktif. Aplikasi mencoba pesan
+terbaru dahulu dan berhenti pada indeks valid pertama yang tidak kosong.
+Unduhan dapat mencapai 20 MB per versi. Setelah instal ulang, riwayat lokal
+bisa hilang. Telegram hanya memberikan sematan terbaru lewat getChat.
+
+Koneksi bot utama dan tambahan dicoba otomatis. Bila diperlukan, verifikasi
+iPhone satu kali agar aplikasi bisa menggunakan kunci CloudVault di Keychain.
+Cadangan terenkripsi tetap memerlukan kunci yang cocok. Jika sudah tidak
+tersedia, gunakan versi lain atau ekspor JSON tepercaya di **Pilih berkas
+cadangan**. Pilih beberapa berkas sekaligus untuk melihat versi terbaca
+dengan tanggal ekspor terbaru. Pastikan nama, tanggal dan jumlah item sesuai
+sebelum mengonfirmasi. Untuk membuka versi lain, pilih berkas itu saja.
+
+Ketika token diperbarui untuk bot dan channel yang sama, kunci otomatis lama
+disimpan di Keychain iPhone sebelum kunci aktif diganti. Jika penyimpanan gagal,
+pencadangan ditunda. Cadangan lama tetap menggunakan kunci aslinya. Perangkat
+lain tidak menerima riwayat kunci ini. Jangan nonaktifkan cadangan atau
+putuskan koneksi saat masih memerlukan kunci lokal.
+
 ## Paket thumbnail di versi 1.13.0
 
 - **Sertakan thumbnail** aktif secara bawaan untuk cadangan indeks terenkripsi.

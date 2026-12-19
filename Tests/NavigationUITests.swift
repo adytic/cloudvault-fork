@@ -97,6 +97,27 @@ final class NavigationUITests: XCTestCase {
     }
 
     @MainActor
+    func testRecoveryFallsBackToOlderVersion() {
+        let app = openRecovery(changedKey: true, scenario: "-OlderBackup")
+        XCTAssertTrue(app.buttons["recovery.commit"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["CloudVault-99.cvbackup"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["recovery.saved"].firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["recovery.error"].firstMatch.exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Pemulihan versi sebelumnya"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    @MainActor
+    func testLocalRecoverySkipsBrokenJSONAndRanksByExportDate() {
+        let app = openRecovery(scenario: "-LocalRecoveryFiles")
+        XCTAssertTrue(app.buttons["recovery.commit"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["latest.json"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["recovery.saved"].firstMatch.exists)
+    }
+
+    @MainActor
     func testRecoveryKeyMismatch() {
         let app = openRecovery(changedKey: true)
         let saved = app.buttons["recovery.saved"].firstMatch

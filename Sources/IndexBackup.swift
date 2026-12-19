@@ -59,7 +59,7 @@ struct BackupArchive: Codable {
         return Data(digest.finalize())
     }
 
-    func send(api: TelegramAPI, secret: String) async throws -> (id: Int, size: Int64, omitted: Bool) {
+    func send(api: TelegramAPI, secret: String) async throws -> (id: Int, size: Int64, omitted: Bool, document: ChannelPin.Document) {
         var encoded = try JSONEncoder().encode(self)
         var omitted = false
         // Optional references must not turn a channel-restorable index into
@@ -87,7 +87,10 @@ struct BackupArchive: Codable {
         defer { upload.cleanup() }
         try Task.checkCancellation()
         let message = try await api.sendPreparedDocument(upload) { _, _ in }
-        return (message.messageId, Int64(sealed.count), omitted)
+        let receipt = try message.backupFile(expectedSize: Int64(sealed.count))
+        let document = ChannelPin.Document(fileId: receipt.fileId, fileName: "CloudVault-\(stamp).cvbackup",
+                                           fileSize: Int64(sealed.count))
+        return (message.messageId, Int64(sealed.count), omitted, document)
     }
 
     static func decode(_ raw: Data, keys: [String]) throws -> Self {
@@ -120,6 +123,19 @@ final class IndexBackup: ObservableObject {
     private let modePreference = "indexBackupKeyMode"
     private static let manualAccount = "index-backup-v1"
     private static let automaticAccount = "index-backup-auto-v1"
+    private static let previousAccount = "index-backup-auto-previous-v1"
+    private static let references = "indexBackupReferences"
+
+    static var canUseSavedKeys: Bool {
+        [automaticAccount, previousAccount, manualAccount].contains { KeychainStore.hasRecoverySecret($0) }
+    }
+
+    static func recentDocuments(channel: Int64, bot: Int64, pin: ChannelPin?) -> [IndexReference] {
+        let data = UserDefaults.standard.data(forKey: references) ?? Data()
+        let records = (try? JSONDecoder().decode([IndexReference].self, from: data)) ?? []
+        return IndexReference.recent(records, channel: channel, bot: bot, pin: pin)
+    }
+
     private var account: String {
         mode == .manual ? Self.manualAccount : Self.automaticAccount
     }
@@ -137,10 +153,16 @@ final class IndexBackup: ObservableObject {
         }
         try Task.checkCancellation()
         guard approved else { throw VaultError.message("Verifikasi iPhone diperlukan.") }
-        let keys = [automaticAccount, manualAccount].compactMap { name -> String? in
+        var keys = [automaticAccount, manualAccount].compactMap { name -> String? in
             guard let value = KeychainStore.loadToken(accountName: name),
                   (try? IndexCipher.key(value)) != nil else { return nil }
             return value
+        }
+        if let raw = KeychainStore.loadToken(accountName: previousAccount),
+           let previous = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) {
+            for key in previous where !keys.contains(key) && (try? IndexCipher.key(key)) != nil {
+                keys.append(key)
+            }
         }
         guard !keys.isEmpty else {
             throw VaultError.message("Tidak ada kunci CloudVault yang dapat diakses di iPhone ini. Coba cadangan sebelumnya atau pilih ekspor JSON.")
@@ -181,7 +203,9 @@ final class IndexBackup: ObservableObject {
         message = ""
         autoPin = false
         for key in [pending, binding, history, stamp, lastPin, modePreference, "indexBackupOwner", "indexBackupHash"] { prefs.removeObject(forKey: key) }
+        prefs.removeObject(forKey: Self.references)
         KeychainStore.deleteToken(accountName: account)
+        if mode == .automatic { KeychainStore.deleteToken(accountName: Self.previousAccount) }
     }
 
     func enable(mode requested: BackupKeyMode, key: String?, store: Store) {
@@ -214,16 +238,12 @@ final class IndexBackup: ObservableObject {
             throw VaultError.message("Kunci terpisah tidak tersedia. Gunakan salinan kunci asli.")
         }
         let key = try mode.resolve(manual: stored, token: token, channel: channel, bot: bot)
-        if mode == .automatic {
-            // Preserve a local copy for authenticated export before token rotation.
-            if let stored, stored != key {
-                throw VaultError.message("Token berubah. Salin kunci lama sebelum mengaktifkan ulang cadangan.")
-            }
-            if stored == nil {
-                KeychainStore.saveToken(key, accountName: account)
-                guard KeychainStore.loadToken(accountName: account) == key else {
-                    throw VaultError.message("Gagal menyimpan kunci di Keychain.")
-                }
+        if mode == .automatic, stored != key {
+            try AutomaticKeyRotation.save(key, current: stored,
+                history: KeychainStore.loadToken(accountName: Self.previousAccount)) { slot, value, replacing in
+                let target = slot == .history ? Self.previousAccount : account
+                if slot == .current { prefs.removeObject(forKey: "indexBackupHash") }
+                try KeychainStore.writeRecoverySecret(value, account: target, replacing: replacing)
             }
         }
         return key
@@ -297,13 +317,13 @@ final class IndexBackup: ObservableObject {
             do {
                 let chat = try await api.getChat(chatId: store.channelId)
                 let bot = try await api.getMe()
-                guard session == current else { return }
+                guard session == current, store.isConnected, store.token == api.token,
+                      prefs.string(forKey: binding) == store.channelId else { return }
                 let identity = "\(chat.id)/\(bot.id)"
                 if let previous = prefs.string(forKey: "indexBackupOwner"), previous != identity {
                     throw VaultError.message("Channel atau bot berubah. Nonaktifkan cadangan dan periksa akun.")
                 }
                 prefs.set(identity, forKey: "indexBackupOwner")
-                let key = try keyForUpload(token: api.token, channel: chat.id, bot: bot.id)
                 let generation = revision
                 var archive = BackupArchive(version: 1, channel: chat.id, bot: bot.id,
                                              payload: try store.snapshotForBackup())
@@ -312,6 +332,7 @@ final class IndexBackup: ObservableObject {
                     message = "Indeks kosong. Pulihkan cadangan lama atau tunggu unggahan selesai."
                     return
                 }
+                let key = try keyForUpload(token: api.token, channel: chat.id, bot: bot.id)
                 var retry = false
                 var summary = ""
                 if includeThumbnails {
@@ -353,6 +374,10 @@ final class IndexBackup: ObservableObject {
                 message = "Mengunggah indeks…"
                 let sent = try await archive.send(api: api, secret: key)
                 guard session == current else { return }
+                let prior = Self.recentDocuments(channel: chat.id, bot: bot.id, pin: chat.pinnedMessage)
+                let latest = IndexReference(channel: chat.id, bot: bot.id, message: sent.id, document: sent.document)
+                let records = IndexReference.recent([latest] + prior, channel: chat.id, bot: bot.id, pin: nil)
+                prefs.set(try JSONEncoder().encode(records), forKey: Self.references)
                 var ids = prefs.array(forKey: history) as? [Int] ?? []
                 ids.append(sent.id)
                 prefs.set(hash, forKey: "indexBackupHash")
@@ -386,6 +411,9 @@ final class IndexBackup: ObservableObject {
                 message += sent.omitted ? " Referensi thumbnail tidak disertakan agar indeks tetap dalam batas ukuran." : summary
                 let rotation = ChannelPin.rotation(ids, protecting: protected)
                 prefs.set(rotation.keep, forKey: history)
+                if let retired = rotation.retire {
+                    prefs.set(try JSONEncoder().encode(records.filter { $0.message != retired }), forKey: Self.references)
+                }
                 if let old = rotation.retire {
                     do { try await api.deleteMessage(chatId: String(chat.id), messageId: old) }
                     catch {
@@ -450,19 +478,19 @@ struct IndexBackupSection: View {
     }
 
     @ViewBuilder private var enabledControls: some View {
-        LabeledContent("Pemulihan", value: backup.mode == .automatic ? "Otomatis" : "Kunci terpisah")
+        LabeledContent("Pemulihan", value: backup.mode == .automatic ? "Tanpa kunci manual" : "Kunci terpisah")
         Button("Cadangkan sekarang") { backup.now(store) }.disabled(backup.busy)
         Button("Salin kunci pemulihan") {
             Task { await backup.copyRecoveryKey() }
         }
         .disabled(backup.busy)
         Text(backup.mode == .automatic
-             ? "Sebelum mengganti token bot utama, simpan salinan kunci untuk membuka versi lama."
+             ? "Kunci lama disimpan di iPhone ini saat token diperbarui. Sebelum pindah perangkat atau mengganti token, simpan salinan kunci di tempat aman."
              : "Kunci asli diperlukan untuk membuka versi ini di perangkat lain.")
             .font(.footnote).foregroundStyle(.secondary)
         Button("Nonaktifkan cadangan", role: .destructive) { stop = true }
             .disabled(backup.busy)
-            .confirmationDialog("Hapus kunci lokal dan nonaktifkan cadangan?", isPresented: $stop, titleVisibility: .visible) {
+            .confirmationDialog("Hapus juga kunci lokal versi lama dan nonaktifkan cadangan?", isPresented: $stop, titleVisibility: .visible) {
                 Button("Nonaktifkan", role: .destructive) { backup.stop() }
                 Button("Batal", role: .cancel) {}
             } message: {

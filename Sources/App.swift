@@ -290,7 +290,7 @@ private extension Store {
         }
         if ProcessInfo.processInfo.arguments.contains("-RecoveryFixture") {
             let picker = DocumentPicker.makePicker(backupOnly: true)
-            precondition(!picker.allowsMultipleSelection)
+            precondition(picker.allowsMultipleSelection)
             let types = DocumentPicker.openingTypes(backupOnly: true)
             for ext in ["json", "cvbackup"] {
                 let type = UTType(filenameExtension: ext)!
@@ -332,6 +332,20 @@ private extension Store {
             precondition(multi.payload.items[0] == mixed)
             let info = #"{"id":-100,"pinned_message":{"message_id":17,"document":{"file_id":"fixture","file_name":"CloudVault-100.cvbackup"}}}"#
             fixtureDocuments = ["chat": Data(info.utf8), "index": bytes]
+            if args.contains("-OlderBackup") {
+                let activeKey = try! BackupKeyMode.automatic.resolve(manual: nil, token: "test-only", channel: -100, bot: 1)
+                fixtureDocuments["older"] = try! IndexCipher.seal(JSONEncoder().encode(archive), using: activeKey)
+            }
+            if args.contains("-LocalRecoveryFiles") {
+                var older = original
+                older.exportedAt = original.exportedAt.addingTimeInterval(-60)
+                let root = FileManager.default.temporaryDirectory
+                let files = ["bad.json", "latest.json", "old.json"].map { root.appendingPathComponent($0) }
+                try! Data("{}".utf8).write(to: files[0])
+                try! json.write(to: files[1])
+                try! JSONEncoder().encode(older).write(to: files[2])
+                fixtureDocuments["urls"] = try! JSONEncoder().encode(files)
+            }
             isConnected = true
             return
         }

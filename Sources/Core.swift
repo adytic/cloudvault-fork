@@ -307,6 +307,36 @@ enum KeychainStore {
         SecItemAdd(query as CFDictionary, nil)
     }
 
+    // Never delete the only copy of a recovery secret before writing its replacement.
+    static func writeRecoverySecret(_ value: String, account: String, replacing: Bool) throws {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service, kSecAttrAccount as String: account
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let status: OSStatus
+        if replacing {
+            status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        } else {
+            query.merge(attributes) { _, new in new }
+            status = SecItemAdd(query as CFDictionary, nil)
+        }
+        guard status == errSecSuccess, loadToken(accountName: account) == value else {
+            throw VaultError.message("Keychain belum dapat menyimpan kunci. Buka kunci iPhone lalu coba lagi.")
+        }
+    }
+
+    static func hasRecoverySecret(_ account: String) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service, kSecAttrAccount as String: account
+        ]
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+
     static func loadToken(accountName: String = account) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

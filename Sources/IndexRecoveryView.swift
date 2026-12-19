@@ -3,7 +3,8 @@ import SwiftUI
 struct IndexRecoveryView: View {
     @EnvironmentObject private var store: Store
     @State private var picking = false
-    @State private var selected: URL?
+    @State private var selected: [URL] = []
+    @State private var note = ""
     @State private var name = ""
     @State private var encrypted: Data?
     @State private var secret = ""
@@ -31,17 +32,26 @@ struct IndexRecoveryView: View {
         Form {
             Section {
                 Button("Pulihkan dari channel", systemImage: "paperplane.fill") {
-                    open(nil)
+                    #if DEBUG && targetEnvironment(simulator)
+                    if ProcessInfo.processInfo.arguments.contains("-LocalRecoveryFiles"),
+                       let urls = store.fixtureDocuments["urls"],
+                       let inputs = try? JSONDecoder().decode([URL].self, from: urls) {
+                        open(inputs)
+                        return
+                    }
+                    #endif
+                    open([])
                 }
                 .accessibilityIdentifier("recovery.channel")
                 .disabled(loading)
                 Button("Pilih berkas cadangan", systemImage: "folder") {
-                    selected = nil
+                    selected = []
                     picking = true
                 }
                 .accessibilityIdentifier("recovery.pick")
                 .disabled(loading)
                 if !name.isEmpty { Text(name).font(.subheadline).textSelection(.enabled) }
+                if !note.isEmpty { Text(note).font(.footnote).accessibilityIdentifier("recovery.note") }
                 if loading {
                     if let fraction {
                         ProgressView(value: fraction) { Text(phase) }
@@ -59,7 +69,7 @@ struct IndexRecoveryView: View {
                         .foregroundStyle(.green).accessibilityIdentifier("recovery.success")
                 }
             } footer: {
-                Text("CloudVault mengambil .cvbackup dari pesan sematan terbaru di channel terhubung (maksimal 20 MB). Untuk JSON atau cadangan lain, pilih berkas lokal.")
+                Text("CloudVault memeriksa sematan dan riwayat di iPhone ini, hingga 7 versi (maksimal 20 MB per berkas). Jika perlu, verifikasi dengan Face ID atau kode sandi. Kamu juga bisa memilih beberapa berkas JSON atau .cvbackup sekaligus.")
             }
 
             if let pending, !loading {
@@ -139,17 +149,18 @@ struct IndexRecoveryView: View {
         .navigationTitle("Pulihkan indeks")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $picking, onDismiss: {
-            guard let url = selected else { return }
-            selected = nil
-            open(url)
+            guard !selected.isEmpty else { return }
+            let urls = selected
+            selected = []
+            open(urls)
         }) {
             DocumentPicker(isPresented: $picking, backupOnly: true) { urls in
-                selected = urls.first
+                selected = urls
                 if urls.isEmpty { error = "Pilihan tidak diterima. Coba salin berkas ke Di iPhone Saya." }
             }
         }
         .onDisappear {
-            if !picking && selected == nil { cancel() }
+            if !picking && selected.isEmpty { cancel() }
         }
     }
 
@@ -178,9 +189,9 @@ struct IndexRecoveryView: View {
         botToken = ""
     }
 
-    private func open(_ url: URL?) {
+    private func open(_ urls: [URL]) {
         cancel()
-        name = url?.lastPathComponent ?? ""
+        name = urls.first?.lastPathComponent ?? ""
         manual = false
         connection = ""
         result = nil
@@ -190,18 +201,33 @@ struct IndexRecoveryView: View {
         pending = nil
         vault = nil
         packs = []
-        inspect(nil, url: url)
+        inspect(nil, urls: urls)
     }
 
-    private func inspect(_ retry: Data?, url: URL? = nil, saved: Bool = false) {
-        let entered = saved ? "" : secret.trimmingCharacters(in: .whitespacesAndNewlines)
+    private enum Input {
+        case file(URL)
+        case telegram(ChannelPin.Document)
+        case retry(Data, String)
+
+        var title: String {
+            switch self {
+            case .file(let url): return url.lastPathComponent
+            case .telegram(let document): return document.fileName ?? "CloudVault.cvbackup"
+            case .retry(_, let name): return name
+            }
+        }
+    }
+
+    private func inspect(_ retry: Data?, urls: [URL] = [], saved: Bool = false) {
+        let entered = secret.trimmingCharacters(in: .whitespacesAndNewlines)
         secret = ""
-        let mode: BackupKeyMode = manual ? .manual : .automatic
+        let useManual = manual && !saved
         let request = UUID()
         operation = request
         error = nil
         loading = true
-        phase = url == nil ? "Memeriksa channel…" : "Membaca berkas…"
+        note = ""
+        phase = urls.isEmpty ? "Memeriksa channel…" : "Membaca berkas…"
         work = Task { @MainActor in
             defer {
                 if operation == request {
@@ -211,103 +237,187 @@ struct IndexRecoveryView: View {
                 }
             }
             do {
-                var bytes = retry
-                if let url {
-                    let file = try await Task.detached(priority: .userInitiated) { try RecoveryFile.read(url) }.value
-                    try Task.checkCancellation()
-                    switch file {
-                    case .json(let data):
-                        let decoded = try await Task.detached(priority: .userInitiated) {
-                            try Store.IndexExport.parse(data)
-                        }.value
-                        try Task.checkCancellation()
-                        payload = decoded
-                        return
-                    case .encrypted(let raw):
-                        bytes = raw
-                        encrypted = raw
-                    }
-                }
                 let channel = store.channelId
-                let account = try await RecoveryAccount.connect(store)
-                try Task.checkCancellation()
-                connection = "Bot \(account.bot) · Channel \(account.chat.id)"
-                if bytes == nil {
-                    let document = try ChannelPin.resolve(account.chat.pinnedMessage)
-                    name = document.fileName ?? "CloudVault.cvbackup"
-                    phase = "Mengambil indeks dari Telegram…"
-                    let fetched = try await account.download(document) { received, expected in
-                        Task { @MainActor in
-                            guard operation == request, loading, encrypted == nil else { return }
-                            let total = document.fileSize ?? expected
-                            if total > 0 { fraction = min(1, max(0, Double(received) / Double(total))) }
-                        }
-                    }
-                    try Task.checkCancellation()
-                    encrypted = fetched
-                    bytes = fetched
-                    fraction = nil
-                }
-                guard let bytes else { throw ChannelPin.Problem.invalid }
-                let keys: [String]
-                if saved {
-                    phase = "Memverifikasi pemilik iPhone…"
-                    keys = try await IndexBackup.savedRecoveryKeys()
+                var account: RecoveryAccount?
+                let inputs: [Input]
+                if let retry {
+                    inputs = [.retry(retry, name)]
+                } else if !urls.isEmpty {
+                    inputs = urls.map(Input.file)
                 } else {
-                    var candidates = [try mode.resolve(manual: entered, token: account.token,
-                                                        channel: account.chat.id, bot: account.bot)]
-                    // A previously primary bot may now be an additional bot.
-                    if mode == .automatic {
-                        for bot in store.bots where !bot.isPrimary {
-                            guard let id = Int64(bot.id), id != account.bot,
-                                  let api = store.ownerAPI(forBotId: bot.id) else { continue }
-                            if let key = try? mode.resolve(manual: nil, token: api.token,
-                                                           channel: account.chat.id, bot: id) {
-                                candidates.append(key)
+                    let active = try await RecoveryAccount.connect(store)
+                    try Task.checkCancellation()
+                    guard active.matches(store), store.channelId == channel else { throw RecoveryRoute.changed }
+                    account = active
+                    connection = "Bot \(active.bot) · Channel \(active.chat.id)"
+                    let docs = try active.documents()
+                    inputs = docs.map(Input.telegram)
+                }
+
+                var keys: [String]?
+                var askedDevice = saved || useManual
+                var best: (name: String, value: Store.IndexExport, archive: BackupArchive?)?
+                var needsOwner: (String, BackupArchive)?
+                var locked: (String, Data)?
+                var failure: Error?
+                var checked = 0
+                for input in inputs {
+                    try Task.checkCancellation()
+                    checked += 1
+                    name = input.title
+                    phase = "Memeriksa cadangan \(checked) dari \(inputs.count)…"
+                    fraction = nil
+                    do {
+                        let file: RecoveryFile
+                        switch input {
+                        case .file(let url):
+                            file = try await Task.detached(priority: .userInitiated) { try RecoveryFile.read(url) }.value
+                        case .retry(let data, _):
+                            file = .encrypted(data)
+                        case .telegram(let document):
+                            guard let active = account, active.matches(store), channel == store.channelId else {
+                                throw RecoveryRoute.changed
                             }
+                            let title = input.title
+                            let data = try await active.download(document) { received, expected in
+                                Task { @MainActor in
+                                    guard operation == request, loading, name == title else { return }
+                                    let total = document.fileSize ?? expected
+                                    if total > 0 { fraction = min(1, max(0, Double(received) / Double(total))) }
+                                }
+                            }
+                            file = .encrypted(data)
                         }
+                        try Task.checkCancellation()
+                        let value: Store.IndexExport
+                        let archive: BackupArchive?
+                        switch file {
+                        case .json(let data):
+                            value = try await Task.detached(priority: .userInitiated) {
+                                try Store.IndexExport.parse(data)
+                            }.value
+                            archive = nil
+                        case .encrypted(let bytes):
+                            if account == nil { account = try await RecoveryAccount.connect(store) }
+                            try Task.checkCancellation()
+                            guard let active = account, active.matches(store), channel == store.channelId else {
+                                throw RecoveryRoute.changed
+                            }
+                            connection = "Bot \(active.bot) · Channel \(active.chat.id)"
+                            if keys == nil {
+                                if saved {
+                                    keys = try await IndexBackup.savedRecoveryKeys()
+                                } else if useManual {
+                                    keys = [try BackupKeyMode.manual.resolve(manual: entered, token: active.token,
+                                                                            channel: active.chat.id, bot: active.bot)]
+                                } else {
+                                    keys = try active.automaticKeys(store)
+                                }
+                            }
+                            let decoded: BackupArchive
+                            do {
+                                decoded = try await decode(bytes, device: &askedDevice, keys: &keys)
+                            } catch {
+                                if locked == nil, best == nil, error is IndexCipher.Failure || error is VaultError { locked = (input.title, bytes) }
+                                throw error
+                            }
+                            try Task.checkCancellation()
+                            guard active.chat.id == decoded.channel else {
+                                throw VaultError.message("Channel cadangan berbeda dari channel aktif. Indeks tidak digabungkan.")
+                            }
+                            guard !decoded.payload.items.isEmpty || !decoded.payload.folders.isEmpty else {
+                                throw VaultError.message("Cadangan kosong. Pilih versi lain.")
+                            }
+                            if decoded.bot != active.bot && store.ownerAPI(forBotId: String(decoded.bot)) == nil {
+                                if needsOwner == nil, best == nil { needsOwner = (input.title, decoded) }
+                                continue
+                            }
+                            if decoded.bot != active.bot {
+                                let route = RecoveryRoute(channel: decoded.channel, owner: decoded.bot,
+                                                          primary: active.bot, setting: channel)
+                                try await route.validate(active, store: store)
+                            }
+                            archive = decoded
+                            value = decoded.payload
+                        }
+                        try Task.checkCancellation()
+                        guard !value.items.isEmpty || !value.folders.isEmpty else {
+                            throw VaultError.message("Cadangan kosong. Pilih versi lain.")
+                        }
+                        if best.map({ value.exportedAt > $0.value.exportedAt }) ?? true {
+                            best = (input.title, value, archive)
+                            locked = nil
+                            needsOwner = nil
+                        }
+                        // Channel references are already in descending message order.
+                        if case .telegram = input { break }
+                    } catch {
+                        try Task.checkCancellation()
+                        if failure == nil { failure = error }
                     }
-                    keys = candidates
                 }
                 try Task.checkCancellation()
-                phase = "Memeriksa cadangan…"
-                let archive = try await Task.detached(priority: .userInitiated) {
-                    try BackupArchive.decode(bytes, keys: keys)
-                }.value
-                try Task.checkCancellation()
-                guard store.channelId == channel, account.matches(store) else {
-                    throw VaultError.message("Koneksi berubah selama pemeriksaan. Buka kembali cadangan.")
-                }
-                guard account.chat.id == archive.channel else {
+                guard operation == request else { return }
+                if let best {
+                    name = best.name
+                    if let archive = best.archive, let account {
+                        try await preview(archive, account: account, channel: channel)
+                    } else {
+                        payload = best.value
+                        encrypted = nil
+                    }
+                    if checked > 1 { note = "\(checked) cadangan diperiksa. Periksa tanggal dan jumlah item sebelum memulihkan." }
+                } else if let needsOwner {
+                    name = needsOwner.0
+                    pending = needsOwner.1
                     encrypted = nil
-                    throw VaultError.message("Kunci cocok, tetapi channel berbeda. Cadangan memakai channel \(archive.channel) dan bot \(archive.bot). Channel aktif \(account.chat.id) dengan bot \(account.bot). Impor dihentikan agar indeks tidak tercampur.")
+                } else {
+                    if let locked {
+                        name = locked.0
+                        encrypted = locked.1
+                    }
+                    if checked > 1 { note = "Tidak ada dari \(checked) cadangan yang bisa langsung dipulihkan." }
+                    throw failure ?? ChannelPin.Problem.missing
                 }
-                if archive.bot != account.bot && store.ownerAPI(forBotId: String(archive.bot)) == nil {
-                    pending = archive
-                    encrypted = nil
-                    return
-                }
-                try await preview(archive, account: account, channel: channel)
             } catch {
                 guard operation == request, !Task.isCancelled else { return }
                 switch error {
                 case IndexCipher.Failure.invalidKey:
                     self.error = "Kunci tidak valid. Tempel kunci lengkap yang disimpan saat pencadangan."
                 case IndexCipher.Failure.invalidArchive:
-                    if saved {
-                        self.error = "Kunci di iPhone ini tidak dapat membuka cadangan. Coba sematkan cadangan sebelumnya di Telegram, lalu ketuk Pulihkan dari channel."
-                    } else if mode == .manual {
-                        self.error = "Cadangan tidak dapat diverifikasi. Periksa kunci asli atau coba versi lain."
-                    } else {
-                        self.error = "Cadangan tidak dapat diverifikasi dengan kunci otomatis. Periksa bot utama dan channel di bawah. Jika sudah sesuai, coba kunci di iPhone ini atau versi cadangan sebelumnya."
-                    }
-                case is IndexCipher.RecoveryError:
-                    encrypted = nil
-                    self.error = safeErrorText(error)
+                    self.error = "Cadangan belum bisa dibuka. Pilih versi lain atau ekspor JSON. Jika masih ada, gunakan kunci asli."
                 default:
                     self.error = safeErrorText(error)
                 }
             }
+        }
+    }
+
+    // Ask for device authentication at most once per search, only after
+    // automatic recovery fails. Never persist credentials from this read path.
+    @MainActor private func decode(_ bytes: Data, device asked: inout Bool,
+                                   keys: inout [String]?) async throws -> BackupArchive {
+        guard let available = keys else { throw IndexCipher.Failure.invalidKey }
+        do {
+            return try await Task.detached(priority: .userInitiated) {
+                try BackupArchive.decode(bytes, keys: available)
+            }.value
+        } catch IndexCipher.Failure.invalidArchive {
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-RecoveryFixture") {
+                throw IndexCipher.Failure.invalidArchive
+            }
+            #endif
+            guard !asked, IndexBackup.canUseSavedKeys else { throw IndexCipher.Failure.invalidArchive }
+            asked = true
+            phase = "Verifikasi iPhone untuk membuka versi lama…"
+            let saved = try await IndexBackup.savedRecoveryKeys().filter { !available.contains($0) }
+            try Task.checkCancellation()
+            guard !saved.isEmpty else { throw IndexCipher.Failure.invalidArchive }
+            keys = available + saved
+            return try await Task.detached(priority: .userInitiated) {
+                try BackupArchive.decode(bytes, keys: saved)
+            }.value
         }
     }
 
@@ -461,12 +571,42 @@ private struct RecoveryAccount {
     let bot: Int64
     let download: (ChannelPin.Document, @escaping (Int64, Int64) -> Void) async throws -> Data
 
+    @MainActor func documents() throws -> [ChannelPin.Document] {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-RecoveryFixture") {
+            var docs = [try ChannelPin.resolve(chat.pinnedMessage)]
+            if ProcessInfo.processInfo.arguments.contains("-OlderBackup") {
+                docs.append(ChannelPin.Document(fileId: "older", fileName: "CloudVault-99.cvbackup", fileSize: nil))
+            }
+            return docs
+        }
+        #endif
+        let recent = IndexBackup.recentDocuments(channel: chat.id, bot: bot, pin: chat.pinnedMessage)
+        if recent.isEmpty { return [try ChannelPin.resolve(chat.pinnedMessage)] }
+        return recent.map(\.document)
+    }
+
+    @MainActor func automaticKeys(_ store: Store) throws -> [String] {
+        let mode = BackupKeyMode.automatic
+        var keys = [try mode.resolve(manual: nil, token: token, channel: chat.id, bot: bot)]
+        for other in store.bots where !other.isPrimary {
+            guard let id = Int64(other.id), id != bot,
+                  let api = store.ownerAPI(forBotId: other.id) else { continue }
+            if let key = try? mode.resolve(manual: nil, token: api.token, channel: chat.id, bot: id) {
+                keys.append(key)
+            }
+        }
+        return keys
+    }
+
     @MainActor static func connect(_ store: Store) async throws -> Self {
         #if DEBUG && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-RecoveryFixture"),
            let data = store.fixtureDocuments["index"], let info = store.fixtureDocuments["chat"] {
             let chat = try JSONDecoder().decode(TelegramChat.self, from: info)
+            let older = store.fixtureDocuments["older"]
             return Self(token: "test-only", chat: chat, bot: 1) { document, progress in
+                if document.fileId == "older", let older { return older }
                 guard document.fileId == "fixture" else { throw ChannelPin.Problem.invalid }
                 progress(Int64(data.count), Int64(data.count))
                 return data

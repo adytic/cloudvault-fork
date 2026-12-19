@@ -45,7 +45,7 @@ struct DocumentPicker: UIViewControllerRepresentable {
 
     static func makePicker(backupOnly: Bool) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: openingTypes(backupOnly: backupOnly), asCopy: true)
-        picker.allowsMultipleSelection = !backupOnly
+        picker.allowsMultipleSelection = true
         picker.shouldShowFileExtensions = true
         return picker
     }

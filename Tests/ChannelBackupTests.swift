@@ -17,6 +17,45 @@ struct ChannelBackupTests {
         precondition((try? ChannelPin.resolve(pin("CloudVault-1.cvbackup", size: 1))) == nil)
         let renamed = try ChannelPin.resolve(pin("indeks.CVBACKUP", caption: "#CloudVaultIndex • date"))
         precondition(renamed.fileId == "document")
+        let signedPin = try pin("CloudVault-99.cvbackup")
+        func record(_ n: Int, _ channel: Int64 = -100, _ bot: Int64 = 1, size: Int64 = 400) -> IndexReference {
+            IndexReference(channel: channel, bot: bot, message: n,
+                           document: .init(fileId: "file-\(n)", fileName: "CloudVault-\(n).cvbackup", fileSize: size))
+        }
+        let entries = [record(105, -200), record(104, -100, 2), record(103, size: ChannelPin.limit + 1),
+                       record(99), record(100), record(100)] + (90...98).map { record($0) }
+        let stored = try JSONDecoder().decode([IndexReference].self, from: JSONEncoder().encode(entries))
+        let recent = IndexReference.recent(stored, channel: -100, bot: 1, pin: signedPin)
+        precondition(recent.map(\.message) == [100, 99, 98, 97, 96, 95, 94])
+        precondition(recent[1].document.fileId == "document")
+        precondition(IndexReference.recent(stored, channel: -999, bot: 1, pin: nil).isEmpty)
+        enum Interrupted: Error { case write }
+        var history: String?
+        var active = "original"
+        do {
+            try AutomaticKeyRotation.save("new", current: active, history: history) { slot, value, _ in
+                if slot == .current { throw Interrupted.write }
+                history = value
+            }
+            preconditionFailure("Expected a failed key update")
+        } catch Interrupted.write {}
+        precondition(active == "original" && history != nil)
+        try AutomaticKeyRotation.save("new", current: active, history: history) { slot, value, replacing in
+            precondition(slot == .current && replacing)
+            active = value
+        }
+        let preserved = try JSONDecoder().decode([String].self, from: Data(history!.utf8))
+        precondition(active == "new" && preserved == ["original"])
+        try AutomaticKeyRotation.save(active, current: active, history: history) { _, _, _ in
+            preconditionFailure("Unchanged keys must not be rewritten")
+        }
+        do {
+            try AutomaticKeyRotation.save("other", current: active, history: history) { slot, _, _ in
+                precondition(slot == .history)
+                throw Interrupted.write
+            }
+            preconditionFailure("Expected a failed history write")
+        } catch Interrupted.write {}
         let old = ChannelPin.rotation(Array(1...8), protecting: 1)
         precondition(old.retire == 2 && old.keep == [1,3,4,5,6,7,8])
         let new = ChannelPin.rotation(Array(1...8), protecting: 8)

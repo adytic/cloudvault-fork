@@ -12,7 +12,7 @@ struct ChannelPin: Decodable {
         case caption, document
     }
 
-    struct Document: Decodable {
+    struct Document: Codable {
         let fileId: String
         let fileName: String?
         let fileSize: Int64?
@@ -65,5 +65,53 @@ struct ChannelPin: Decodable {
         guard keep.count > 7, let index = keep.firstIndex(where: { $0 != pin }) else { return (keep, nil) }
         let retire = keep.remove(at: index)
         return (keep, retire)
+    }
+}
+
+// Telegram only reports one pin. Store document references for this installation,
+// never bot tokens, payloads or keys. File IDs are specific to the bot.
+struct IndexReference: Codable {
+    let channel: Int64
+    let bot: Int64
+    let message: Int
+    let document: ChannelPin.Document
+
+    static func recent(_ records: [Self], channel: Int64, bot: Int64,
+                       pin: ChannelPin?) -> [Self] {
+        var entries = records.filter { $0.channel == channel && $0.bot == bot }
+        if let pin, let doc = try? ChannelPin.resolve(pin) {
+            entries.insert(Self(channel: channel, bot: bot, message: pin.messageId, document: doc), at: 0)
+        }
+        var ids = Set<Int>()
+        var files = Set<String>()
+        return Array(entries.sorted { $0.message > $1.message }.filter { entry in
+            let doc = entry.document
+            guard entry.message > 0, !doc.fileId.isEmpty,
+                  doc.fileSize.map({ (34...ChannelPin.limit).contains($0) }) ?? true,
+                  !ids.contains(entry.message), !files.contains(doc.fileId) else { return false }
+            ids.insert(entry.message)
+            files.insert(doc.fileId)
+            return true
+        }.prefix(7))
+    }
+}
+
+// Archive the last working key before changing the active one. The writer
+// must confirm each Keychain write. Retrying a partial migration is idempotent.
+enum AutomaticKeyRotation {
+    enum Slot { case history, current }
+
+    static func save(_ next: String, current: String?, history: String?,
+                     write: (Slot, String, Bool) throws -> Void) throws {
+        guard next != current else { return }
+        if let current {
+            var previous = try history.map { try JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? []
+            if !previous.contains(current) {
+                previous.append(current)
+                let encoded = String(decoding: try JSONEncoder().encode(previous), as: UTF8.self)
+                try write(.history, encoded, history != nil)
+            }
+        }
+        try write(.current, next, current != nil)
     }
 }
