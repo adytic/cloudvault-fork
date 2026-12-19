@@ -2,6 +2,25 @@ import XCTest
 
 final class NavigationUITests: XCTestCase {
     @MainActor
+    func testWebPUploadAndRejectedSticker() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-NavigationFixture", "-WebPFixture", "-AppleLanguages", "(id)", "-AppleLocale", "id_ID"]
+        app.launch()
+        let transfer = app.tabBars.buttons["Transfer"].firstMatch
+        XCTAssertTrue(transfer.waitForExistence(timeout: 25))
+        transfer.tap()
+        let failure = app.staticTexts["Telegram menerima stiker. Berkas asli belum dicadangkan."].firstMatch
+        XCTAssertTrue(failure.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Coba lagi"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["Jeda"].firstMatch.exists)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "WebP tanpa bukti dokumen"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    @MainActor
     func testBackupAfterDate() {
         continueAfterFailure = false
         let app = XCUIApplication()

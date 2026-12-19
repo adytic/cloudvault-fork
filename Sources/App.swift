@@ -228,8 +228,63 @@ final class StreamFixture: URLProtocol {
 }
 
 private extension Store {
+    func loadWebPFixture() throws {
+        let data = Data(base64Encoded: "UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA")!
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try data.write(to: url)
+        let size = Int64(data.count)
+        let api = TelegramAPI(token: "fixture")
+        for name in ["test.webp", "TEST.WeBp", "test.webp.part001of2", "test.jpg", "index.cvbackup"] {
+            let upload = try api.prepareDocument(sourceURL: url, offset: 0, length: size,
+                fileName: name, chatId: "fixture", caption: "#CloudVault\n" + name)
+            defer { upload.cleanup() }
+            let body = try Data(contentsOf: upload.bodyURL)
+            let wireName = name.lowercased().hasSuffix(".webp") ? name + ".bin" : name
+            precondition(body.range(of: Data("name=\"disable_content_type_detection\"\r\n\r\ntrue\r\n".utf8)) != nil)
+            precondition(body.range(of: Data("#CloudVault\n\(name)\r\n".utf8)) != nil)
+            let header = Data("name=\"document\"; filename=\"\(wireName)\"\r\nContent-Type: application/octet-stream\r\n\r\n".utf8)
+            let start = body.range(of: header)!.upperBound
+            precondition(body[start...] == data + Data("\r\n--\(upload.boundary)--\r\n".utf8))
+        }
+        func file(_ fields: String) throws -> TelegramFileInfo {
+            let response = #"{"ok":true,"result":{"message_id":123,\#(fields)}}"#
+            return try TelegramAPI.decodeDocument(Data(response.utf8)).backupFile(expectedSize: size)
+        }
+        let valid = try file(#""document":{"file_id":"original","file_size":\#(size),"thumbnail":{"file_id":"thumb"}}"#)
+        precondition(valid.fileId == "original" && valid.thumbnail?.fileId == "thumb")
+        let invalid: [(String, UploadReceiptError)] = [
+            (#""sticker":{"file_id":"converted"}"#, .sticker),
+            (#""photo":[{"file_id":"small"}]"#, .missingID),
+            (#""document":{"file_id":" "}"#, .missingID),
+            (#""document":{"file_id":"changed","file_size":1}"#, .sizeChanged)
+        ]
+        for (fields, expected) in invalid {
+            do {
+                _ = try file(fields)
+                preconditionFailure("Invalid receipt accepted")
+            } catch let error as UploadReceiptError {
+                precondition(error == expected)
+            }
+        }
+        fixtureDocuments = ["original": data]
+        var example = VaultItem(fileName: "test.webp", kind: .photo, createdAt: Date(), fileSize: size)
+        example.sha256 = sha256Hex(ofFileAt: url)
+        items = [example]
+        let ticket = UploadTicket(item: example.id, channel: channelId, index: 0, paired: false,
+            size: size, bot: "fixture", username: nil, fingerprint: example.sha256, body: "", wifiOnly: true)
+        rejectRestoredReceipt(ticket, issue: .sticker)
+        precondition(items[0].status == .failed && items[0].parts == nil && items[0].telegramFileId == nil)
+        isConnected = true
+    }
+
+
     func loadNavigationFixture() {
         guard !isConnected, items.isEmpty, token == nil else { return }
+        if ProcessInfo.processInfo.arguments.contains("-WebPFixture") {
+            try! loadWebPFixture()
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("-FilterFixture") {
             checkBackupFilterFixture()
         }

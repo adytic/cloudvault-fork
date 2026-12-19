@@ -581,7 +581,7 @@ struct TransferRow: View {
                     Text(error)
                         .font(.caption2)
                         .foregroundStyle(.red)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 

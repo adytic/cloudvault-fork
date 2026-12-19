@@ -399,16 +399,37 @@ struct TelegramMessage: Decodable {
     let messageId: Int
     let document: TelegramFileInfo?
     let video: TelegramFileInfo?
-    let photo: [TelegramFileInfo]?
+    let sticker: TelegramFileInfo?
     enum CodingKeys: String, CodingKey {
         case messageId = "message_id"
-        case document, video, photo
+        case document, video, sticker
     }
-    var bestFileId: String? {
-        document?.fileId ?? video?.fileId ?? photo?.last?.fileId
+
+    // A successful send may refer to a converted sticker or a resized photo.
+    // Neither is proof that the original bytes can be restored.
+    func backupFile(expectedSize: Int64) throws -> TelegramFileInfo {
+        guard messageId > 0 else { throw UploadReceiptError.missingID }
+        if document == nil && sticker != nil { throw UploadReceiptError.sticker }
+        guard let file = document ?? video,
+              !file.fileId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw UploadReceiptError.missingID
+        }
+        if let size = file.fileSize, size != expectedSize { throw UploadReceiptError.sizeChanged }
+        return file
     }
-    var bestThumbnailFileId: String? {
-        document?.thumbnail?.fileId ?? video?.thumbnail?.fileId
+}
+
+// Telegram already accepted the message. Retrying it blindly creates duplicates.
+enum UploadReceiptError: LocalizedError {
+    case sticker, missingID, sizeChanged, missingTicket
+
+    var errorDescription: String? {
+        switch self {
+        case .sticker: return "Telegram menerima stiker. Berkas asli belum dicadangkan."
+        case .missingID: return "ID berkas asli tidak tersedia. Periksa channel sebelum mencoba lagi."
+        case .sizeChanged: return "Ukuran berkas di Telegram berbeda. Cadangan belum terverifikasi."
+        case .missingTicket: return "Referensi unggahan hilang. Periksa channel sebelum mencoba lagi."
+        }
     }
 }
 
@@ -901,6 +922,7 @@ struct TelegramAPI {
             }
             try field("chat_id", chatId)
             try field("caption", caption)
+            try field("disable_content_type_detection", "true")
             if let thumbnail, !thumbnail.isEmpty, thumbnail.count < 200_000 {
                 try write("--\(boundary)\r\n")
                 try write("Content-Disposition: form-data; name=\"thumbnail\"; filename=\"preview.jpg\"\r\n")
@@ -908,7 +930,11 @@ struct TelegramAPI {
                 try writer.write(contentsOf: thumbnail)
                 try write("\r\n")
             }
-            let safeName = fileName.replacingOccurrences(of: "\"", with: "_")
+            // Change only the multipart filename. Keep WebP bytes, caption,
+            // original name in the index, and multipart suffixes unchanged.
+            var safeName = fileName.components(separatedBy: CharacterSet.newlines
+                .union(CharacterSet(charactersIn: "\"\\"))).joined(separator: "_")
+            if safeName.lowercased().hasSuffix(".webp") { safeName += ".bin" }
             try write("--\(boundary)\r\n")
             try write("Content-Disposition: form-data; name=\"document\"; filename=\"\(safeName)\"\r\n")
             try write("Content-Type: application/octet-stream\r\n\r\n")

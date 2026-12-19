@@ -142,7 +142,7 @@ struct TransferState: Identifiable, Equatable {
     var canPause: Bool {
         direction == .upload
             && [.waiting, .preparing, .downloadingFromICloud, .uploading,
-                .waitingResponse, .waitingRateLimit, .failed].contains(phase)
+                .waitingResponse, .waitingRateLimit].contains(phase)
     }
     var canResume: Bool { direction == .upload && phase == .paused }
     var canRetry: Bool { phase == .failed }

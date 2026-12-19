@@ -140,6 +140,13 @@ dibuat sendiri secara programatis.
 - Upload manual: pilih foto/video dari galeri atau file dari Files. File
   dikirim ke channel lewat `sendDocument` sebagai dokumen asli tanpa
   kompresi, dengan caption `#CloudVault`, nama file, dan tanggal ambil.
+- Mulai iOS 1.15.1, unggahan WebP tunggal memakai akhiran tambahan
+  `.bin` di Telegram agar tetap dikirim sebagai dokumen. Nama asli tetap
+  ada di keterangan dan indeks. Isi berkas tidak dikonversi. Untuk membuka
+  salinan yang diunduh langsung dari Telegram, hapus akhiran `.bin`.
+  Jika versi lama gagal setelah semua byte terkirim, periksa channel dahulu,
+  lalu gunakan **Transfer → Aksi lain → Coba lagi yang gagal**. Pesan lama
+  tetap ada. Balasan berupa stiker tidak dianggap sebagai cadangan asli.
 - Chunking file besar: file di atas 19 MB dipecah jadi potongan maksimal
   19 MB (di bawah batas unduh Bot API 20 MB), tiap potongan dokumen
   terpisah dengan caption berisi nama file, "bagian i/n", dan id item

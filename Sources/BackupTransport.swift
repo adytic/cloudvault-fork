@@ -139,14 +139,17 @@ final class BackupTransport: NSObject, @preconcurrency URLSessionDataDelegate {
         do {
             if let error { throw error }
             let message = try TelegramAPI.decodeDocument(bytes)
-            guard let context, let file = message.bestFileId, !file.isEmpty else {
-                throw VaultError.message("Telegram tidak mengembalikan ID dokumen.")
-            }
-            let receipt = UploadReceipt(ticket: context, message: message.messageId, file: file,
-                                        thumbnail: message.bestThumbnailFileId)
+            guard let context else { throw UploadReceiptError.missingTicket }
+            let file = try message.backupFile(expectedSize: context.size)
+            let receipt = UploadReceipt(ticket: context, message: message.messageId, file: file.fileId,
+                                        thumbnail: file.thumbnail?.fileId)
             Store.shared.acceptReceipt(receipt)
             continuation?.resume(returning: message)
         } catch {
+            // Restored URLSession tasks have no in-memory upload worker.
+            if continuation == nil, let context, let issue = error as? UploadReceiptError {
+                Store.shared.rejectRestoredReceipt(context, issue: issue)
+            }
             continuation?.resume(throwing: error)
         }
     }

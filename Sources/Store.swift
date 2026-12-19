@@ -1143,6 +1143,21 @@ final class Store: ObservableObject {
         applyReceipt(receipt, at: url)
     }
 
+    func rejectRestoredReceipt(_ ticket: UploadTicket, issue: UploadReceiptError) {
+        guard ticket.channel == channelId, let stored = item(id: ticket.item),
+              stored.status == .waiting || stored.status == .uploading,
+              ticket.fingerprint == (ticket.paired ? stored.livePhoto?.sha256 : stored.sha256),
+              !ticket.paired || stored.livePhoto != nil else { return }
+        let parts = ticket.paired ? stored.livePhoto?.parts : stored.parts
+        guard parts?.contains(where: { $0.index == ticket.index }) != true else { return }
+        let reason = safeErrorText(issue)
+        transfers.fail(itemId: ticket.item, direction: .upload, message: reason)
+        mutateItem(ticket.item) {
+            $0.status = .failed
+            $0.errorMessage = reason
+        }
+    }
+
     func applyReceipt(_ receipt: UploadReceipt, at url: URL? = nil) {
         guard !indexLoadFailed else { return }
         let ticket = receipt.ticket
@@ -2049,7 +2064,7 @@ final class Store: ObservableObject {
                 catch { statusMessage = "Upload dibatalkan, tetapi sebagian pesan di Telegram gagal dihapus: \(safeErrorText(error))" }
                 deletingItemIds.remove(item.id)
                 return
-            } else if wasCancelled {
+            } else if wasCancelled && !(error is UploadReceiptError) {
                 // Bila user sudah menekan Lanjutkan sebelum pembatalan
                 // selesai diproses, item kembali menunggu dan langsung
                 // diluncurkan lagi oleh penjadwal.
@@ -2074,7 +2089,7 @@ final class Store: ObservableObject {
                 if isExportTemp, let tempURL {
                     try? FileManager.default.removeItem(at: tempURL)
                 }
-                if newRetryCount < 3 {
+                if newRetryCount < 3 && !(error is UploadReceiptError) {
                     transfers.setPhase(
                         itemId: item.id, direction: .upload, phase: .waiting,
                         detail: "Gagal, dicoba lagi otomatis: \(safeErrorText(error))")
